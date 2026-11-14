@@ -1,0 +1,12 @@
+{
+  "lm.mlpackage": {
+    "repository": "pililiw/voka-models",
+    "revision": "1ab6c797b0482a1a35e97eecf2af1387d38343ae",
+    "path": "ettin-decoder-17m-scorer/lm.mlpackage",
+    "files": {
+      "Manifest.json": "952288051c95400b7e9a3f7e4ed8c50df74cffb9f1ee9f0294e3c7d40579c505",
+      "Data/com.apple.CoreML/model.mlmodel": "df528ce0176f99a26b80242b44d9fe104dc7b84cf84d79d3e5442e45759dd41d",
+      "Data/com.apple.CoreML/weights/weight.bin": "e7c474f46c62e8ecbceceda50ea1797d1034c930a7826e5954bb67d2559fb626"
+    }
+  }
+}
