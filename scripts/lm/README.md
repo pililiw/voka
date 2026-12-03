@@ -63,3 +63,7 @@ bash eval/run.sh eval/lm-instances.ts > scripts/lm/instances.jsonl
 It prints, by cross-validation, how many misspellings the rule corrects and how many tokens it changes
 wrongly at several thresholds. Sentences that must come out right with the model are listed in
 `tests/data/lm-cases.json` and typed through the real model by the Swift tests.
+
+## Other decision models
+
+Another model can make these decisions: implement `WordDecisionModel` and pass it to `JSSessionDriver`. A model that chooses directly returns the exact candidate spelling for Space or Tab, or abstains. A model with its own score scale calibrates its choices in its adapter. [Evaluation protocol](../../eval/decision/README.md)
