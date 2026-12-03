@@ -23,7 +23,6 @@ import {
   LexiconEntry,
   MatchChannel,
   POS_FLAG_ADJ,
-  POS_FLAG_ADV,
   POS_FLAG_NOUN,
   POS_FLAG_VERB,
 } from './types';
@@ -162,21 +161,6 @@ const NEVER_INFLECT = new Set([
   'well', 'back', 'down', 'out', 'off', 'over', 'be', 'am', 'is', 'are',
 ]);
 
-// Very common verbs that also exist as nouns/adjectives but, right after he/she/it, are verbs.
-const SAFE_AGREEMENT_VERBS = new Set([
-  'like', 'work', 'need', 'want', 'look', 'love', 'help', 'use', 'live', 'mean', 'own', 'care', 'hope', 'wish',
-  'feel', 'seem', 'show', 'talk', 'walk', 'run', 'play', 'start', 'stop', 'try', 'turn', 'move', 'change', 'plan',
-  'miss', 'stay', 'wait', 'watch', 'call', 'ask', 'answer', 'matter', 'sound',
-  'have', 'do', 'go', 'get', 'make', 'take', 'give', 'know', 'think', 'say', 'tell', 'see', 'come', 'keep',
-]);
-
-// Verbs that are safe to re-inflect after a singular noun subject (they do not form noun compounds).
-const NP_SUBJECT_SAFE_VERBS = new Set([
-  'want', 'need', 'like', 'know', 'think', 'say', 'tell', 'go', 'come', 'get', 'make', 'take', 'give', 'see',
-  'keep', 'seem', 'become', 'bring', 'mean', 'feel', 'try', 'ask', 'have', 'do', 'love', 'hate', 'hope', 'prefer',
-  'agree', 'believe', 'expect', 'require', 'provide', 'include', 'contain', 'allow', 'depend', 'exist', 'happen',
-  'appear', 'remain', 'belong', 'decide', 'send', 'receive',
-]);
 const NP_DETERMINERS = new Set([
   'the', 'this', 'that', 'my', 'your', 'his', 'her', 'its', 'our', 'their', 'a', 'an', 'every', 'each',
 ]);
@@ -191,6 +175,7 @@ const UNCOUNTABLE_PLURALS = new Set([
   'musics', 'weathers', 'progresses',
 ]);
 const NP_FUNCTION_HEADS = new Set(['who', 'whom', 'whose', 'which', 'what', 'that', 'there', 'here', 'one', 'ones', 'others', 'both', 'all', 'some', 'any', 'none', 'many', 'few', 'most', 'more', 'less']);
+const NAME_TITLE = /\b(?:Mr|Mrs|Ms|Miss|Dr|Prof|Rev)\.?\s+$/;
 const NP_NOT_SINGULAR = new Set(['people', 'police', 'staff', 'cattle', 'folks', 'data', 'media', 'criteria', 'phenomena']);
 
 const COMPOUND_PREFIXES = new Set([
@@ -338,6 +323,9 @@ function normalizeDigraphs(word: string): string {
     .replace(/qu/g, 'kw')
     .replace(/wh/g, 'w')
     .replace(/^kn/, 'n')
+    .replace(/^gn/, 'n')
+    .replace(/^pn/, 'n')
+    .replace(/^ps/, 's')
     .replace(/^wr/, 'r')
     .replace(/mb$/, 'm')
     .replace(/ght/g, 't')
@@ -584,7 +572,7 @@ export class VokaEngine {
         const pl = lex.nounPlurals.get(stem);
         if (!pl || pl === q) continue;
         const regular = pl === stem + 's' || pl === stem + 'es' || pl === stem.replace(/y$/, 'ies');
-        if (!regular && q === stem + 's') return pl; // childs, mans, womans, foots, tooths
+        if (q === stem + 's' && (!regular || (pl === stem + 'es' && !stem.endsWith('s')))) return pl; // childs, sandwichs
         if (regular && q === stem + 'es' && pl === stem + 's') return pl; // monthes
       }
     }
@@ -684,7 +672,6 @@ export class VokaEngine {
     const qAltPlace = qPhon.altCoarse ? coarseToPlaceKey(qPhon.altCoarse) : '';
     const collocationBoosts = this.getClosedSetCollocationBoosts(context);
     const hyps = new Map<string, Hyp>();
-
     const contextFor = (rawWord: string, posFlags: number) => {
       const slot = computeContextBonus(rawWord, context, posFlags);
       const col = collocationBoosts.get(rawWord) ?? 0;
@@ -772,7 +759,9 @@ export class VokaEngine {
     const alias =
       !hasTail && Object.prototype.hasOwnProperty.call(BUILTIN_ALIASES, q) ? BUILTIN_ALIASES[q] : undefined;
     let aliasHyp: Hyp | null = null;
+    const exactEntry = lex.exactMap.get(q);
     if (alias) {
+      const suggestOnly = alias.kind === 'abbrev';
       let target = alias.target;
       let gloss = alias.gloss;
       // `dont` follows the tense and the subject: didn't / doesn't.
@@ -790,15 +779,13 @@ export class VokaEngine {
         target,
         targetEntry?.gloss || gloss,
         'alias',
-        alias.kind === 'abbrev' ? 1500 : 2000,
-        alias.kind !== 'abbrev',
+        suggestOnly ? 1500 : 2000,
+        !suggestOnly,
         targetEntry
       );
     }
 
     // --- Channel 1: the typed word itself + easily confused siblings ---
-    const exactEntry = lex.exactMap.get(q);
-
     // --- A regular ending put on an irregular word (`goed` went, `buyed` bought, `childs` children,
     // `monthes` months, `informations` information): the intention is not in doubt. ---
     if (!aliasHyp && !exactEntry && !hasTail && shape.casing !== 'upper') {
@@ -838,63 +825,29 @@ export class VokaEngine {
     const runFuzzy = !exactEntry && tier < 3 && n >= 3;
 
     // --- Channel 1b: verb tense / agreement from the paradigm table ---
-    let grammarHigh: Hyp | null = null;
-    if (n >= 2 && !hasTail) {
-      const baseCandidate = exactEntry?.word ?? (alias?.kind === 'common_typo' ? alias.target : null);
-      const baseEntry = baseCandidate ? lex.exactMap.get(baseCandidate) : undefined;
-      const forms =
-        baseCandidate && baseEntry && (baseEntry.posFlags & POS_FLAG_VERB) !== 0 && !NEVER_INFLECT.has(baseCandidate)
-          ? lex.verbParadigms.get(baseCandidate)
-          : undefined;
-      if (baseCandidate && baseEntry && forms) {
-        const baseGloss = exactEntry?.gloss?.split('；')[0] || 'v.';
-        // Words that are mainly verbs may be re-inflected automatically; noun/adjective look-alikes
-        // (`still`, `even`, `last`, `open`) only get a suggestion.
-        const verbLike =
-          forms.isPureVerb ||
-          SAFE_AGREEMENT_VERBS.has(baseCandidate) ||
-          (baseEntry.posFlags & (POS_FLAG_ADJ | POS_FLAG_ADV)) === 0;
-        // `auto`: applied on Space; otherwise only offered.
-        const add = (form: string, glossSuffix: string, auto: boolean) => {
-          if (!form) return;
-          const e = lex.exactMap.get(form);
-          const h = offerSpecial(
-            form,
-            e?.gloss || `${baseGloss} (${glossSuffix})`,
-            'grammar',
-            auto ? 1900 : 1400,
-            auto,
-            e
-          );
-          if (auto) grammarHigh = h;
-        };
-        if (context.afterHaveAux && forms.participle !== baseCandidate) {
-          add(forms.participle, '过去分词', forms.isPureVerb);
-        } else if (context.isVerbSlotAfterSubj && context.hasPastMarker && forms.past !== baseCandidate) {
-          // Automatic only with an explicit time expression (`yesterday I go`) or a coordinated past verb
-          // (`she sang and leave`); a past verb somewhere earlier in the sentence proves nothing.
-          const anchored = context.explicitPastTime || context.coordAfterPast;
-          add(forms.past, '过去式', anchored && forms.isPureVerb);
+    if (n >= 2 && !hasTail && exactEntry && !NEVER_INFLECT.has(q)) {
+      const forms = lex.verbParadigms.get(q);
+      const baseGloss = exactEntry.gloss?.split('；')[0] || 'v.';
+      const add = (form: string, glossSuffix: string) => {
+        if (!form || form === q) return;
+        const entry = lex.exactMap.get(form);
+        offerSpecial(form, entry?.gloss || `${baseGloss} (${glossSuffix})`, 'grammar', 1400, false, entry);
+      };
+      if (forms && (exactEntry.posFlags & POS_FLAG_VERB) !== 0) {
+        if (context.afterHaveAux) {
+          add(forms.participle, '过去分词');
+        } else if (context.isVerbSlotAfterSubj && context.hasPastMarker) {
+          add(forms.past, '过去式');
         } else if (
           (context.isThirdPersonSingularSubj || context.nounPhraseSubject) &&
-          forms.thirdSingular !== baseCandidate
+          !lex.pastVerbSet.has(q) && !lex.inflectionToLemma.has(q) && forms.past !== q
         ) {
-          // `he saw`, `she found`, `it cost`: the typed word may already be a past form - leave it alone.
-          const maybePast =
-            lex.pastVerbSet.has(baseCandidate) ||
-            lex.inflectionToLemma.has(baseCandidate) ||
-            forms.past === baseCandidate;
-          // After a noun subject (`the user want`) a noun/verb word may just be the next noun of a compound
-          // (`the user input`), so only unmistakable verbs are re-inflected automatically there.
-          const safe = context.isThirdPersonSingularSubj
-            ? verbLike
-            : forms.isPureVerb || NP_SUBJECT_SAFE_VERBS.has(baseCandidate);
-          add(forms.thirdSingular, '三单形式', safe && !maybePast);
+          add(forms.thirdSingular, '三单形式');
         }
       }
     }
 
-    // --- Channel 2: prefix completion (Tab only - never chosen by Space) ---
+    // --- Channel 2: prefix completion ---
     let hasStrongPrefix = false;
     if (n === 1 && collocationBoosts.size > 0) {
       for (const lw of collocationBoosts.keys()) {
@@ -904,10 +857,10 @@ export class VokaEngine {
         offer(entry, 'prediction', 30, Infinity, true);
       }
     }
-    if (n >= 2 && !hasTail) {
-      const prefixMatches = lex.findPrefixMatches(q, 22);
+    const prefixMatches = n >= 2 && !hasTail ? lex.findPrefixMatches(q, 24) : [];
+    if (prefixMatches.length) {
       if (prefixMatches.length > 0 && prefixMatches[0].freq >= 500) hasStrongPrefix = true;
-      for (const entry of prefixMatches) {
+      for (const entry of prefixMatches.slice(0, 22)) {
         if (entry.noSuggest) continue;
         const missing = entry.word.length - n;
         let cost = T.prefixBase + T.prefixPerLetter * Math.min(missing, 8);
@@ -933,12 +886,19 @@ export class VokaEngine {
       }
     }
 
-    // --- Channel 4: spelling slips (weighted edit distance) ---
+    // --- Channel 4: spelling slips (weighted edit distance) + phonetic-initial & typo-prefix recall ---
     if (runFuzzy) {
       const maxCost = n >= 7 ? 2.6 : 1.9;
-      const ids = new Set<number>();
-      for (const id of lex.first2CharEntries.get(q.slice(0, 2)) ?? []) ids.add(id);
-      for (const id of lex.first2CharEntries.get(q[1] + q[0]) ?? []) ids.add(id);
+      const prefixIds = new Set<number>();
+      for (const id of lex.first2CharEntries.get(q.slice(0, 2)) ?? []) prefixIds.add(id);
+      for (const id of lex.first2CharEntries.get(q[1] + q[0]) ?? []) prefixIds.add(id);
+      for (const alt2 of phoneticInitialPrefixes(q)) {
+        const bucket = lex.first2CharEntries.get(alt2);
+        if (!bucket) continue;
+        const cap = Math.min(bucket.length, 280);
+        for (let i = 0; i < cap; i++) prefixIds.add(bucket[i]);
+      }
+      const ids = new Set<number>(prefixIds);
       const first1 = lex.firstCharEntries.get(q[0]) ?? [];
       const scanCap = Math.min(first1.length, 900);
       for (let i = 0; i < scanCap; i++) ids.add(first1[i]);
@@ -964,6 +924,33 @@ export class VokaEngine {
         cost = Math.max(20, cost);
         const h = offer(entry, 'typo', cost, cost);
         if (transposed) h.strong = 'transpose';
+      }
+
+      // Misspelled / rough-phonetic prefix of a longer word (`reciev` -> receive, `sychol` -> psychology,
+      // `komuni` -> communicate): only scans the compact `prefixIds` set; suggestion-only (`fixCost = Infinity`).
+      if (n >= 4) {
+        const qOrthNorm = normalizeDigraphs(q);
+        for (const id of prefixIds) {
+          const entry = lex.entries[id];
+          if (!entry || entry.noSuggest || entry.freq < 460 || entry.word === q) continue;
+          const lenDiff = entry.word.length - n;
+          if (lenDiff < 1 || lenDiff > 7 || entry.word.startsWith(q)) continue;
+          const wNorm = normalizeDigraphs(entry.word);
+          if (wNorm.length < qOrthNorm.length + 1) continue;
+          const prefLen = Math.min(wNorm.length, qOrthNorm.length);
+          const prefLenPlus = Math.min(wNorm.length, qOrthNorm.length + 1);
+          const pDist = Math.min(
+            weightedEslDistance(qOrthNorm, wNorm.slice(0, prefLen), 1.3),
+            prefLenPlus > prefLen ? weightedEslDistance(qOrthNorm, wNorm.slice(0, prefLenPlus), 1.3) : 99
+          );
+          if (pDist <= 1.2) {
+            const missing = Math.min(8, lenDiff);
+            let cost = T.prefixBase + T.prefixPerLetter * missing + T.typoUnit * pDist;
+            if (entry.word[0] !== q[0] && wNorm[0] !== qOrthNorm[0]) cost += 25;
+            if (entry.canonicalCase) cost += T.properNounPenalty;
+            offer(entry, 'typo', Math.max(50, cost), Infinity, true);
+          }
+        }
       }
     }
 
@@ -1068,13 +1055,13 @@ export class VokaEngine {
 
         const isPlacePrefix =
           n >= 4 &&
-          entry.word.length >= n + 2 &&
-          entry.fine.length > qPhon.fine.length &&
+          entry.word.length >= n + 1 &&
+          entry.fine.length >= qPhon.fine.length &&
           (entry.place.startsWith(qPhon.place) ||
             (entry.altPlace.length >= 3 && entry.altPlace.startsWith(qPhon.place)) ||
             (qAltPlace.length >= 3 && entry.place.startsWith(qAltPlace)));
         if (!matchedFull && isPlacePrefix) {
-          const maxPrefixCost = n <= 5 ? 0.65 : 1.15;
+          const maxPrefixCost = n <= 5 ? 0.75 : 1.2;
           const prefixDist = phonologicalPrefixDistance(qPhon.fine, entry.fine, maxPrefixCost);
           if (prefixDist <= maxPrefixCost) {
             const missing = Math.min(8, entry.word.length - n);
@@ -1083,6 +1070,43 @@ export class VokaEngine {
             offer(entry, 'phonetic', cost, Infinity, true);
           }
         }
+      }
+    }
+
+    // --- Channel 6: missing-space two-word split (`infront` -> `in front`, `atleast` -> `at least`) ---
+    // Suggestion-only (`high = false`): Space keeps what was typed, Tab/menu offers the split.
+    // A common word one small slip away (`carefull` careful, `wether` whether) is the likelier
+    // intent; a split such as `care full` would only push it down the menu.
+    const nearCommonWord = [...hyps.values()].some((h) => h.fixCost <= 120 && h.freq >= 600);
+    let joinedWords = false;
+    if (!exactEntry && !aliasHyp && !hasTail && !nearCommonWord && n >= 5 && n <= 20 && shape.casing !== 'upper') {
+      // Without a bigram, a common word one edit away is the likelier intent (`teaher` teacher, not `tea her`).
+      // Either half itself is no rival (`ayear`: year).
+      const oneEdit = [...hyps.values()].filter((h) => h.freq >= 450 && damerauLevenshtein(q, h.rawWord, 1) === 1);
+      let bestSplit: { text: string; score: number } | null = null;
+      for (let i = 1; i <= n - 2; i++) {
+        const left = q.slice(0, i);
+        const right = q.slice(i);
+        if (i === 1 && left !== 'a') continue;
+        const leftEntry = lex.exactMap.get(left);
+        const rightEntry = lex.exactMap.get(right);
+        if (!leftEntry || !rightEntry || !leftEntry.isCore || !rightEntry.isCore) continue;
+        if (leftEntry.noSuggest || rightEntry.noSuggest) continue;
+        if (i === 1 && (rightEntry.freq < 580 || right[0] === 'a')) continue; // `aapply`: a doubled letter
+        const bigramEntry = lex.collocations.bigrams[left]?.find(([w]) => w.toLowerCase() === right);
+        const isHighFreqPair =
+          (tier < 3 && leftEntry.freq >= 610 && rightEntry.freq >= 580) ||
+          (leftEntry.freq >= 640 && rightEntry.freq >= 620);
+        const rival = oneEdit.some((h) => h.rawWord !== left && h.rawWord !== right);
+        if (!bigramEntry && (!isHighFreqPair || rival)) continue;
+        const score = (leftEntry.freq + rightEntry.freq) / 2 + (bigramEntry ? 90 + bigramEntry[1] * 2 : 0);
+        if (!bestSplit || score > bestSplit.score) {
+          bestSplit = { text: `${left === 'a' && rightEntry.startsWithVowel ? 'an' : left} ${right}`, score };
+        }
+      }
+      if (bestSplit) {
+        offerSpecial(bestSplit.text, '拆分空格', 'split', Math.round(bestSplit.score), false);
+        joinedWords = true;
       }
     }
 
@@ -1129,14 +1153,14 @@ export class VokaEngine {
     };
 
     // --- Space decision: which hypothesis (if any) replaces the typed token ---
+    const afterNameTitle = NAME_TITLE.test(textBeforeCaret);
+    const protectedName = afterNameTitle || (shape.casing === 'title' && !context.isSentenceStart);
     const cut = exactEntry ? Infinity : this.intentCut(q, tier, shape.casing === 'title');
     let budget = -Infinity;
     let primary: Hyp | null = null;
-    if (aliasHyp && aliasHyp.high) {
+    if (!afterNameTitle && aliasHyp && aliasHyp.high) {
       primary = aliasHyp;
-    } else if (exactEntry) {
-      primary = grammarHigh;
-    } else if (n >= 4 && tier < 3 && !(shape.casing === 'title' && !context.isSentenceStart)) {
+    } else if (!exactEntry && n >= 4 && tier < 3 && !protectedName) {
       const eligible = ordered
         .filter((h) => h.fixCost < Infinity)
         .sort((a, b) => fixScoreOf(b) - fixScoreOf(a));
@@ -1309,6 +1333,7 @@ export class VokaEngine {
     // --- An obvious slip of the hand on a very frequent word ---
     if (
       !primary &&
+      !protectedName &&
       slips.size > 0 &&
       !exactEntry &&
       !(aliasHyp && aliasHyp.high) &&
@@ -1370,6 +1395,75 @@ export class VokaEngine {
       }
     }
 
+    // Competing full-prefix readings are evidence of an unfinished word even when the
+    // most frequent reading would also pass the spelling-correction heuristic.
+    const prefixPool = prefixMatches
+      .map((entry) => hyps.get(entry.word))
+      .filter((h): h is Hyp => h !== undefined && h.freq >= 425 && h.ctx >= -30)
+      .sort((a, b) => scoreOf(b) - scoreOf(a));
+    const prefixLeader = prefixPool[0];
+    const competingPrefixes = prefixLeader
+      ? prefixPool.filter((h) => scoreOf(h) >= scoreOf(prefixLeader) - 220)
+      : [];
+    const clearKeySlip = primary && (slips.get(primary.rawWord) ?? Infinity) <= T.slipMaxCost &&
+      (!prefixLeader || fixScoreOf(primary) >= scoreOf(prefixLeader));
+    const looksUnfinished = !exactEntry && !aliasHyp && !protectedName && !clearKeySlip && prefixLeader &&
+      (!primary || primary.rawWord.startsWith(q) ||
+        (!primary.strong && scoreOf(prefixLeader) >= fixScoreOf(primary)));
+    let preserveTyped = tier >= 3 || protectedName;
+    const contextualSpaceWords: string[] = [];
+    if (looksUnfinished) {
+      const missing = prefixLeader.rawWord.length - n;
+      const safeShape = shape.casing === 'lower' || context.isSentenceStart;
+      const mayFinish = tier === 0 && safeShape && n >= 6 && competingPrefixes.length === 1 &&
+        context.prevWords.length > 0;
+      const noBetterCorrection = !ordered.some((h) =>
+        !h.rawWord.startsWith(q) && fixScoreOf(h) > scoreOf(prefixLeader));
+      if (mayFinish && missing === 1 && prefixLeader.freq >= 500 && noBetterCorrection) {
+        prefixLeader.completion = true;
+        primary = prefixLeader;
+      } else {
+        if (primary) nearFix = primary;
+        primary = null;
+        preserveTyped = true;
+        if (mayFinish && missing <= 4) contextualSpaceWords.push(prefixLeader.rawWord);
+      }
+    }
+
+    // Two words typed without the space between them (`becauseof`): Space keeps them, Tab splits them.
+    if (joinedWords) {
+      primary = null;
+      nearFix = null;
+      preserveTyped = true;
+    }
+
+    // Group plausible corrections by the dictionary pronunciation. Keep competing homophones in
+    // the menu even when one is less common. Frequency alone cannot identify the intended meaning.
+    let soundGroup: Hyp[] = [];
+    if (runFuzzy && !aliasHyp && !clearKeySlip && !preserveTyped) {
+      const groups = new Map<string, Hyp[]>();
+      for (const h of ordered) {
+        if (h.fixCost > 230 || h.freq < 450 || h.rawWord.startsWith(q)) continue;
+        const fine = lex.exactMap.get(h.rawWord)?.fine;
+        if (!fine) continue;
+        const group = groups.get(fine);
+        if (group) group.push(h);
+        else groups.set(fine, [h]);
+      }
+      const closest = ordered.find((h) => h.fixCost <= 230 && !h.rawWord.startsWith(q));
+      const found = Array.from(groups.values()).find((group) =>
+        group.length > 1 && group.some((h) => h.gloss !== group[0].gloss) && closest &&
+        fixScoreOf(group[0]) >= fixScoreOf(closest) - 40 &&
+        (!primary || fixScoreOf(group[0]) >= fixScoreOf(primary) - 40));
+      if (found) {
+        primary = null;
+        preserveTyped = true;
+        // Letters that begin a common word (`watchi`) are a word not finished yet: its completion leads the menu.
+        if (!hasStrongPrefix) soundGroup = found;
+        if (soundGroup.length && tier === 0 && context.prevWords.length >= 2) contextualSpaceWords.push(...soundGroup.map((h) => h.rawWord));
+      }
+    }
+
     // --- Noun plural after a plural quantifier (`many person` -> `people`), paradigm table only ---
     if (context.afterPluralQuantifier && !hasTail) {
       const top = primary ?? exactHyp;
@@ -1377,23 +1471,10 @@ export class VokaEngine {
       if (top && plural && plural !== top.rawWord) {
         const pluralEntry = lex.exactMap.get(plural);
         if (pluralEntry && !pluralEntry.noSuggest) {
-          const topEntry = lex.exactMap.get(top.rawWord);
-          const isFuzzyInput = top.rawWord !== q;
-          const isNoun = Boolean(topEntry && (topEntry.posFlags & POS_FLAG_NOUN) !== 0 && top.rawWord.length >= 3);
-          const unambiguousCountNoun =
-            !lex.verbParadigms.has(top.rawWord) &&
-            (topEntry ? (topEntry.posFlags & (POS_FLAG_ADJ | POS_FLAG_ADV)) === 0 : true) &&
-            (pluralEntry.posFlags & POS_FLAG_NOUN) !== 0;
-          // `both` is also `both X and Y`, where X stays singular: only irregular plurals are safe there.
+          // A correctly spelled singular can be a modifier for an upcoming noun. Only an already
+          // corrected token may take an irregular plural automatically.
           const regularPlural = plural === top.rawWord + 's' || plural === top.rawWord + 'es';
-          // A singular noun after a quantifier is very often a modifier (`many customer support tickets`,
-          // `those user accounts`), and the next word is not known yet. Only an irregular plural
-          // (`two child` -> children) is applied; a regular one is only offered as a suggestion (Tab).
-          // Text that is already committed is never changed afterwards on a guess about grammar.
-          const promote =
-            isNoun &&
-            !regularPlural &&
-            (isFuzzyInput || unambiguousCountNoun);
+          const promote = top.rawWord !== q && !regularPlural && (top.posFlags & POS_FLAG_NOUN) !== 0;
           const ph = offerSpecial(
             plural,
             pluralEntry.gloss || top.gloss,
@@ -1409,11 +1490,16 @@ export class VokaEngine {
     }
 
     // Order of the suggestions for a token that is not a word:
-    //   1. the correction that almost qualified, 2. completions of the typed prefix (it was probably cut
-    //   short on purpose - `tomo`: tomorrow, not the sound-alike `time`), 3. everything else by score.
+    //   1. the correction that almost qualified, 2. strong completions of the typed prefix (it was probably
+    //   cut short on purpose - `tomo`: tomorrow, not the sound-alike `time`), 3. everything else by score.
     if (!exactEntry) {
       const rank = (h: Hyp): number =>
-        scoreOf(h) + (h === nearFix ? 2000 : h.completion && h.channel === 'prefix' ? 1000 : 0);
+        scoreOf(h) +
+        (h === nearFix
+          ? 2000
+          : h.completion && h.channel === 'prefix' && h.freq >= 500 && h.rankCost <= 220
+            ? 1000
+            : 0);
       ordered = ordered.slice().sort((a, b) => rank(b) - rank(a));
     }
 
@@ -1438,7 +1524,7 @@ export class VokaEngine {
         channel: h.collocation ? 'prediction' : h.channel,
         score: Math.round(scoreOf(h) * 10) / 10,
         isLiteral: word === rawQuery,
-        isCompletion: Boolean(h.completion),
+        isCompletion: Boolean(h.completion || (h.rawWord !== q && h.rawWord.startsWith(q))),
         prevWordFix,
         freq: h.freq,
         context: h.ctx,
@@ -1448,10 +1534,19 @@ export class VokaEngine {
     };
 
     const out: Candidate[] = [];
-    const seen = new Set<string>();
+    const pool: Candidate[] = [];
+    const seenOut = new Set<string>();
+    const seenPool = new Set<string>();
+    const pushPool = (c: Candidate) => {
+      if (pool.length < 20 && !seenPool.has(c.word)) {
+        seenPool.add(c.word);
+        pool.push(c);
+      }
+    };
     const push = (c: Candidate) => {
-      if (out.length < limit && !seen.has(c.word)) {
-        seen.add(c.word);
+      pushPool(c);
+      if (out.length < limit && !seenOut.has(c.word)) {
+        seenOut.add(c.word);
         out.push(c);
       }
     };
@@ -1465,23 +1560,62 @@ export class VokaEngine {
     const first = primary ? toCandidate(primary) : exactCand ?? typedCand;
     push(first);
     if (first.word !== rawQuery) push(typedCand);
+    if (soundGroup.length && nearFix) push(toCandidate(nearFix));
+    for (const h of soundGroup) push(toCandidate(h));
     for (const h of ordered) {
-      if (out.length >= limit) break;
+      if (pool.length >= 20) break;
       if (h.rawWord === q && !exactHyp) continue;
       push(toCandidate(h));
     }
+
+    // Keep the full prefix pool separate from the five numbered menu choices.
+    // Build it after ranking, so extra Tab options cannot affect automatic corrections.
+    const canComplete = /^[A-Za-z][a-z]{2,}$/.test(rawQuery) && context.prevWords.length > 0 &&
+      !out.some((c) => c.channel === 'alias' || c.channel === 'grammar');
+    const completions = canComplete ? prefixMatches.map((entry) => {
+      const h = hyps.get(entry.word) ?? offer(entry, 'prefix', T.prefixBase +
+        T.prefixPerLetter * Math.min(entry.word.length - n, 8), Infinity, true);
+      return toCandidate(h);
+    }).sort((a, b) => b.score - a.score) : [];
+
+    // Keep candidate-window visibility consistent across the whole word (`som` -> `some` must not pop in and vanish).
+    const showWindow =
+      out.length > 1 || (out.length === 1 && (out[0].word !== rawQuery || out[0].gloss !== ''));
+    const tabIdx = out.findIndex((c) => c.word !== rawQuery);
 
     return {
       rawQuery,
       isCodeLiteral: false,
       context,
+      completions,
+      pool,
+      preserveTyped,
+      contextualSpaceWords,
+      contextualTabWords: soundGroup.map((h) => h.rawWord),
       candidates: out,
-      bestLongerCompletionIndex: out.findIndex((c) => c.word !== rawQuery),
-      // Shown whenever there is something to tell: another candidate, or the meaning of the typed word.
-      showWindow: out.length > 1 || (out.length === 1 && (out[0].word !== rawQuery || out[0].gloss !== '')),
+      bestLongerCompletionIndex: tabIdx,
+      showWindow,
       fixBudget: Number.isFinite(budget) ? Math.round(budget) : undefined,
     };
   }
+}
+
+/** Alternative 2-letter prefixes for common phonetic initial confusions (`f/ph`, `s/ps`, `k/c`, `n/kn`, `r/wr`, ...). */
+function phoneticInitialPrefixes(q: string): string[] {
+  if (q.length < 2) return [];
+  const a = q[0];
+  const b = q[1];
+  const out: string[] = [];
+  if (a === 'f') out.push('ph');
+  else if (a === 's') out.push('ps', 'sc', 'c' + b);
+  else if (a === 'k') out.push('c' + b, 'ch', 'qu');
+  else if (a === 'c') out.push('k' + b, 's' + b);
+  else if (a === 'j') out.push('ge', 'gi');
+  else if (a === 'n') out.push('kn', 'gn');
+  else if (a === 'r') out.push('wr');
+  else if (a === 'e' && b === 'k') out.push('ex', 'ec');
+  else if (a === 'a' && b === 'k') out.push('ac');
+  return out;
 }
 
 function countFineVowels(fine: string): number {

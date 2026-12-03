@@ -37,28 +37,30 @@ function simulateTyping(
 }
 
 describe('engine', () => {
-  it('applies irregular plurals after a quantifier and leaves regular, zero-plural and mass nouns alone', () => {
+  it('offers noun plurals for correctly spelled words and repairs malformed plurals', () => {
     const session = new ImeSessionController(engine);
-
-    expect(simulateTyping(session, [...'person '], 'There are two ')).toBe('There are two people ');
+    const forms = [
+      ['There are two ', 'person', 'people'],
+      ['They have three ', 'child', 'children'],
+      ['Caught several ', 'mouse', 'mice'],
+      ['Brushed both ', 'tooth', 'teeth'],
+      ['Meet these ', 'criterion', 'criteria'],
+      ['Observed two ', 'phenomenon', 'phenomena'],
+      ['Bought two ', 'knife', 'knives'],
+      ['I have two ', 'book', 'books'],
+    ];
+    for (const [before, typed, suggested] of forms) {
+      expect(simulateTyping(session, [...typed, ' '], before)).toBe(before + typed + ' ');
+      expect(simulateTyping(session, [...typed, 'Tab'], before)).toBe(before + suggested + ' ');
+    }
+    expect(simulateTyping(session, [...'sandwichs '], 'Packed two ')).toBe('Packed two sandwiches ');
     expect(simulateTyping(session, [...'prsn '], 'There are many ')).toBe('There are many people ');
-    expect(simulateTyping(session, [...'child '], 'They have three ')).toBe(
-      'They have three children '
-    );
-    expect(simulateTyping(session, [...'mouse '], 'Caught several ')).toBe('Caught several mice ');
-    expect(simulateTyping(session, [...'tooth '], 'Brushed both ')).toBe('Brushed both teeth ');
-    expect(simulateTyping(session, [...'criterion '], 'Meet these ')).toBe('Meet these criteria ');
-    expect(simulateTyping(session, [...'phenomenon '], 'Observed two ')).toBe(
-      'Observed two phenomena '
-    );
-    expect(simulateTyping(session, [...'knife '], 'Bought two ')).toBe('Bought two knives ');
-    // A regular plural is not applied: after a quantifier a singular noun is very often a modifier
-    // (`many zombie movies`, `many customer support tickets`), and committed text is never changed
-    // afterwards. The plural is what Tab offers while the noun is being typed.
+
+    // A singular noun can modify the next noun. Committed text stays as typed.
     expect(simulateTyping(session, [...'zmbie '], 'Killed many ')).toBe('Killed many zombie ');
     expect(simulateTyping(session, [...'zmbie in '], 'Killed many ')).toBe('Killed many zombie in ');
     expect(simulateTyping(session, [...'zmbie movies '], 'Watched many ')).toBe('Watched many zombie movies ');
-    expect(engine.query('book', 'I have two ').candidates.map((c) => c.word)).toContain('books');
+    expect(simulateTyping(session, [...'book shelves '], 'I have two ')).toBe('I have two book shelves ');
 
     // Plural nouns are not pluralised again.
     expect(simulateTyping(session, [...'people '], 'There are many ')).toBe(
@@ -84,39 +86,30 @@ describe('engine', () => {
     expect(simulateTyping(session, [...'open '], 'Left two ')).toBe('Left two open ');
   });
 
-  it('picks past tense or past participle from the context, with the right spelling', () => {
+  it('offers context-appropriate verb forms as explicit choices', () => {
     const session = new ImeSessionController(engine);
-
-    expect(simulateTyping(session, [...'sing '], 'Yesterday she ')).toBe('Yesterday she sang ');
-    expect(simulateTyping(session, [...'sing '], 'She has ')).toBe('She has sung ');
-
-    expect(simulateTyping(session, [...'write '], 'Yesterday I ')).toBe('Yesterday I wrote ');
-    expect(simulateTyping(session, [...'write '], 'I have ')).toBe('I have written ');
-
-    expect(simulateTyping(session, [...'choose '], 'Yesterday we ')).toBe('Yesterday we chose ');
-    expect(simulateTyping(session, [...'choose '], 'We have ')).toBe('We have chosen ');
-
-    expect(simulateTyping(session, [...'forbid '], 'He has ')).toBe('He has forbidden ');
-    expect(engine.query('freeze', 'The lake has ').candidates.map((c) => c.word)).toContain(
-      'frozen'
-    );
-    expect(engine.query('freeze', 'Yesterday it ').candidates.map((c) => c.word)).toContain(
-      'froze'
-    );
-    expect(engine.query('lead', 'Yesterday she ').candidates.map((c) => c.word)).toContain('led');
-
-    // Consonant doubling and -ck- spellings.
-    expect(simulateTyping(session, [...'occur '], 'Yesterday it ')).toBe('Yesterday it occurred ');
-    expect(simulateTyping(session, [...'refer '], 'Yesterday he ')).toBe('Yesterday he referred ');
-    expect(simulateTyping(session, [...'achieve '], 'She has ')).toBe('She has achieved ');
-    expect(engine.query('panic', 'Yesterday they ').candidates.map((c) => c.word)).toContain(
-      'panicked'
-    );
-
-    // A verb coordinated with a past-tense verb is past too.
-    expect(simulateTyping(session, [...'leave '], 'She sang a song and ')).toBe(
-      'She sang a song and left '
-    );
+    const forms = [
+      ['Yesterday she ', 'sing', 'sang'],
+      ['She has ', 'sing', 'sung'],
+      ['Yesterday I ', 'write', 'wrote'],
+      ['I have ', 'write', 'written'],
+      ['Yesterday we ', 'choose', 'chose'],
+      ['We have ', 'choose', 'chosen'],
+      ['He has ', 'forbid', 'forbidden'],
+      ['The lake has ', 'freeze', 'frozen'],
+      ['Yesterday it ', 'freeze', 'froze'],
+      ['Yesterday she ', 'lead', 'led'],
+      ['Yesterday it ', 'occur', 'occurred'],
+      ['Yesterday he ', 'refer', 'referred'],
+      ['She has ', 'achieve', 'achieved'],
+      ['Yesterday they ', 'panic', 'panicked'],
+      ['She sang a song and ', 'leave', 'left'],
+      ['He ', 'go', 'goes'],
+    ];
+    for (const [before, typed, suggested] of forms) {
+      expect(simulateTyping(session, [...typed, ' '], before)).toBe(before + typed + ' ');
+      expect(simulateTyping(session, [...typed, 'Tab'], before)).toBe(before + suggested + ' ');
+    }
   });
 
   it('finds the intended word from a spelling by sound', () => {

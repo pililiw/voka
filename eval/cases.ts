@@ -11,9 +11,11 @@ export const CASES: Case[] = [
   ['I-1', '', 'ipv4 ', 'ipv4 ', 'IPv4 '],
   ['I-1', 'I have ', '2 cats ', '2 cats '],
   ['I-1', 'see you at ', '3pm ', '3pm '],
-  // NUM otherwise a digit picks the candidate with that number
-  ['NUM', 'I ', 'recom2', 'recommend ', 'recommendation ', 'recommended '],
-  ['NUM', '', 'top3', 'topaz ', 'topper '],
+  // NUM Scheme A default: digits stay literal while typing (`top3`), and pick 1–5 after ArrowDown browsing (`recom↓2`)
+  ['NUM', 'I ', 'recom↓2', 'recommend ', 'recommendation ', 'recommended '],
+  ['NUM', '', 'top3 ', 'top3 '],
+  // while browsing, the number shown on the typed word picks it
+  ['NUM', 'I ', 'recom↓↑1', 'recom '],
   // I-2 unknown words / names / slang must not be silently replaced
   ['I-2', '', 'priya ', 'priya ', 'Priya '],
   ['I-2', 'talked to ', 'olga ', 'olga ', 'Olga '],
@@ -74,18 +76,18 @@ export const CASES: Case[] = [
   ['I-11', 'He goes to ', 'recom⇥', 'recommend '],
   ['I-11', 'He goes to ', 'recom ', 'recom '],
   ['KEEP', '', 'teh ⌫', 'the'],
-  ['KEEP', '', 'thier⏎', 'thier'],
-  // Enter while composing only confirms the letters ; the next Enter is the app's
-  ['KEEP', '', 'thier⏎⏎', 'thier\n'],
-  ['KEEP', 'ok ', 'thx⏎', 'thx'],
+  // Enter while composing (without arrow browsing) confirms the raw letters and passes Enter through.
+  ['KEEP', '', 'thier⏎', 'thier\n'],
+  ['KEEP', '', 'thier⎋', 'thier'],
+  ['KEEP', 'ok ', 'thx⏎', 'thx\n'],
   ['KEEP', 'ok ', 'thx ', 'thanks '],
   ['UX', '', 'bhvr.', 'behavior.'],
   ['UX', '', 'bhvr,', 'behavior,'],
   ['UX', '', 'bhvr.com ', 'bhvr.com '],
   ['KEEP', 'she has ', 'a apple ', 'an apple '],
-  ['KEEP', 'Yesterday I ', 'go ', 'went '],
-  ['KEEP', 'he ', 'go ', 'goes '],
-  ['KEEP', 'there are many ', 'person ', 'people '],
+  ['KEEP', 'Yesterday I ', 'go ', 'go '],
+  ['KEEP', 'he ', 'go ', 'go '],
+  ['KEEP', 'there are many ', 'person ', 'person '],
   ['KEEP', 'use ', 'json ', 'JSON '],
   // I-8 date / unit / currency abbreviations
   ['I-8', 'the deadline is ', 'nov 20', 'nov 20', 'Nov 20'],
@@ -95,11 +97,11 @@ export const CASES: Case[] = [
   ['I-8', '100 ', 'usd ', 'usd ', 'USD '],
   ['I-8', '500 ', 'eur ', 'eur ', 'EUR '],
   ['I-8', '10 ', 'kg ', 'kg '],
-  // I-9 third-person-singular agreement is consistent
-  ['I-9', 'she ', 'like ', 'likes '],
-  ['I-9', 'it ', 'work ', 'works '],
-  ['I-9', 'the user ', 'want ', 'wants '],
-  ['I-9', 'my boss ', 'need ', 'needs '],
+  // I-9 third-person-singular agreement is offered on Tab.
+  ['I-9', 'she ', 'like⇥', 'likes '],
+  ['I-9', 'it ', 'work⇥', 'works '],
+  ['I-9', 'the user ', 'want⇥', 'wants '],
+  ['I-9', 'my boss ', 'need⇥', 'needs '],
   // SLIP: one obvious slip of the hand on a very frequent word is fixed on Space, even on short tokens
   // (neighbouring key, swapped letters, dropped or doubled letter) - but only when nothing else comes close.
   ['SLIP', 'salt ', 'anf pepper ', 'and pepper '],
@@ -119,7 +121,7 @@ export const CASES: Case[] = [
   ['SLIP', 'oh ', 'lol ', 'lol '],
   ['SLIP', 'the ', 'faq ', 'faq ', 'FAQ '],
   ['SLIP', 'my ', 'cuz ', 'cuz '],
-  // GRAM: grammar corrections change correctly spelled words, so they must be certain. Bare verbs after
+  // GRAM: correctly spelled words stay as typed, including bare verbs after
   // causatives / perception verbs / mandative verbs, elliptical questions, do-support and relative
   // clauses stay as typed.
   ['GRAM', 'I suggest he ', 'take the offer ', 'take the offer '],
@@ -128,10 +130,10 @@ export const CASES: Case[] = [
   ['GRAM', 'patients who ', 'need surgery ', 'need surgery '],
   ['GRAM', 'Did she go ahead and ', 'approve it ', 'approve it '],
   ['GRAM', 'the upstream bug ', '(see below) ', '(see below) '],
-  ['GRAM', 'I think ', 'he go home ', 'he goes home '],
-  ['GRAM', '', 'The client want it ', 'The client wants it '],
+  ['GRAM', 'I think ', 'he go home ', 'he go home '],
+  ['GRAM', '', 'The client want it ', 'The client want it '],
   ['GRAM', 'The client ', 'dont care ', "doesn't care "],
-  // a singular noun after a quantifier is often a modifier: a regular plural is only suggested (Tab),
+  // A singular noun after a quantifier is often a modifier: plural forms are only suggested (Tab),
   // and a word that is already committed is never changed afterwards
   ['GRAM', 'we got many ', 'customer support tickets ', 'customer support tickets '],
   ['GRAM', 'check those ', 'user accounts ', 'user accounts '],
@@ -139,7 +141,7 @@ export const CASES: Case[] = [
   ['GRAM', 'I have two ', 'book in my bag ', 'book in my bag '],
   ['GRAM', 'I have two ', 'book⇥', 'books '],
   ['GRAM', 'there are many ', 'student and teachers ', 'student and teachers '],
-  ['GRAM', 'there are three ', 'child here ', 'children here '],
+  ['GRAM', 'there are three ', 'child here ', 'child here '],
   // a regular ending on an irregular word
   ['GRAM', 'We ', 'goed home ', 'went home '],
   ['GRAM', 'she has ', 'goed home ', 'gone home '],

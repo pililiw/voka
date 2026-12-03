@@ -6,6 +6,7 @@ export type MatchChannel =
   | 'skeleton'
   | 'typo'
   | 'phonetic'
+  | 'split'
   | 'grammar'
   | 'prediction'
   | 'literal';
@@ -50,7 +51,7 @@ export interface Candidate {
   score: number;
   /** True for the candidate that reproduces the typed token exactly. */
   isLiteral?: boolean;
-  /** Needs more letters than were typed (a completion): offered on Tab, never applied by Space. */
+  /** An extension of the input, distinct from a spelling correction. */
   isCompletion?: boolean;
   /** Committing this word also changes the article in front of it (`a apple` -> `an apple`). */
   prevWordFix?: { from: string; to: string };
@@ -89,6 +90,10 @@ export interface ContextSignal {
 
 export interface EngineQueryResult {
   rawQuery: string;
+  /** Extra dictionary candidates available for an explicit Tab completion. */
+  completions?: Candidate[];
+  /** Wider ranked candidate pool (up to ~20) for contextual AI reranking before truncating to MAX_CANDIDATES. */
+  pool?: Candidate[];
   /** The token is code-like (digits, symbols, camelCase, ...) and is kept exactly as typed. */
   isCodeLiteral: boolean;
   context: ContextSignal;
@@ -98,6 +103,11 @@ export interface EngineQueryResult {
   bestLongerCompletionIndex: number;
   /** False when there is nothing to choose (single candidate identical to the typed token). */
   showWindow?: boolean;
+  /** The rules found good reason to keep the input on Space despite other suggestions. */
+  preserveTyped?: boolean;
+  /** Lexicon forms eligible for extra contextual evidence before promotion. */
+  contextualSpaceWords?: string[];
+  contextualTabWords?: string[];
   /** Highest correction cost Space would accept for this token, for the evaluation tools. */
   fixBudget?: number;
 }

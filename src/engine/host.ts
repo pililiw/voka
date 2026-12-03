@@ -9,7 +9,8 @@
  *   Voka.pick(sid, index, textBeforeCaret)                           -> HostView JSON (candidate clicked)
  *   Voka.flush(sid)                                                  -> HostView JSON (commit preedit as typed)
  *   Voka.rescore(sid, '{"word": logProb, ...}')                      -> HostView JSON (after scoring `view.lm`)
- *   Voka.setOptions('{"numberKeysPick": true}')                       (digits pick candidates; default true)
+ *   Voka.decide(sid, '{"typed": ..., "spaceChoice": ...}')           -> HostView JSON (a model's answer to `view.decision`)
+ *   Voka.setOptions('{"numberKeysPick": true}')                       (digits pick candidates while typing; default false)
  *   Voka.restore(sid, textBeforeCaret)                               -> HostView JSON (undo the last correction)
  *   Voka.endSession(sid)
  *
@@ -17,6 +18,7 @@
  * ArrowDown / ArrowLeft / ArrowRight / Delete / Home / End / PageUp / PageDown (anything else longer
  * than one character is treated as a navigation key).
  */
+import type { DecisionOptions, WordDecision } from './decision';
 import { LexiconIndex, RawDictPayload } from './lexicon';
 import { VokaEngine } from './ranker';
 import { ImeSessionController, KeyActionResult } from './session';
@@ -48,10 +50,13 @@ export interface HostView {
   tabIndex: number;
   /** Whether the candidate window should be visible. */
   show: boolean;
+  /** Whether bare digit keys 1–5 are active for this view (WYSIWYG number badges). */
+  numberKeys?: boolean;
   /** The automatic change that was just made, if it can still be taken back. */
   correction: { original: string; replacement: string } | null;
   /** Words the shell may score with a language model and pass to `rescore`; null = nothing to score. */
   lm: string[] | null;
+  decision?: DecisionOptions | null;
 }
 
 /** What the shell knows about the text around the caret. */
@@ -73,18 +78,19 @@ export interface HostApi {
   reset(sid: number): void;
   restore(sid: number, before: string): string;
   rescore(sid: number, scoresJson: string): string;
+  decide(sid: number, answerJson: string): string;
   setOptions(optionsJson: string): void;
   lastError(): string;
 }
 
-export const HOST_VERSION = '1.0.0';
+export const HOST_VERSION = '1.1.0';
 
 export function createHost(): HostApi {
   let engine: VokaEngine | null = null;
   const sessions = new Map<number, ImeSessionController>();
   let nextId = 1;
   let lastError = '';
-  let numberKeysPick = true;
+  let numberKeysPick = false;
 
   const idle = (handled: boolean, commit: string | null = null, passThrough = false): HostView => ({
     handled,
@@ -122,8 +128,10 @@ export function createHost(): HostApi {
       explicitSelection: show && s.selectionIsExplicit,
       tabIndex: show ? s.tabTargetIndex : -1,
       show,
+      numberKeys: show ? s.numberKeysActive : false,
       correction: s.lastCorrection,
       lm: show ? s.lmWords() : null,
+      decision: show ? s.decisionOptions() : null,
     };
   };
 
@@ -226,6 +234,15 @@ export function createHost(): HostApi {
         s.applyLmScores(JSON.parse(scoresJson));
         const view = viewOf(s, { handled: true });
         return { ...view, lm: null };
+      });
+    },
+
+    decide(sid, answerJson): string {
+      return safely(sid, (s) => {
+        let answer: WordDecision | undefined;
+        try { answer = JSON.parse(answerJson); } catch { /* Keep the engine selection. */ }
+        if (answer) s.applyDecision(answer);
+        return { ...viewOf(s, { handled: true }), lm: null, decision: null };
       });
     },
 

@@ -1,4 +1,5 @@
 import { applyLm, lmWords } from './rerank';
+import { decisionOptions, applyDecision, type WordDecision } from './decision';
 import { VokaEngine } from './ranker';
 import { Candidate, EngineQueryResult, MAX_CANDIDATES } from './types';
 
@@ -51,8 +52,12 @@ export class ImeSessionController {
   public readonly engine: VokaEngine;
 
   public preedit = '';
-  /** Whether a digit typed while candidates are shown picks the candidate with that number. */
-  public numberKeysPick = true;
+  /**
+   * Whether bare digits pick candidates while typing (before pressing ArrowDown/Up).
+   * Default false (Scheme A): digits are always literal while typing, and 1–5 light up once
+   * the user enters candidate browsing with ArrowDown/Up — zero mid-word flipping.
+   */
+  public numberKeysPick = false;
   public selectedIndex = 0;
   /** The user moved the highlight (arrows): Tab and Enter then mean "this one". */
   public selectionIsExplicit = false;
@@ -141,8 +146,42 @@ export class ImeSessionController {
     this.lastQueryResult = applyLm(this.engine, this.lastQueryResult, this.preedit, scores);
   }
 
-  /** False when the digit belongs to the token (`gpt4`, `ipv6`) or would pick what Space commits anyway. */
+  public decisionOptions() {
+    if (!this.lastQueryResult || this.selectionIsExplicit || this.literalMode) return null;
+    return decisionOptions(this.lastQueryResult, this.lmWords());
+  }
+
+  public applyDecision(answer: WordDecision): void {
+    const options = this.decisionOptions();
+    if (this.lastQueryResult && options && answer?.typed === this.preedit) {
+      this.lastQueryResult = applyDecision(this.engine, this.lastQueryResult, options, answer);
+    }
+  }
+
+  /**
+   * Whether bare digit keys 1–5 currently pick candidates (WYSIWYG: matches visible numbers in the bar).
+   * - Scheme A (default, numberKeysPick == false): digits are ALWAYS literal during normal typing,
+   *   and 1–5 activate consistently as soon as the user enters candidate browsing with ArrowDown/Up.
+   * - Scheme B (numberKeysPick == true): 1–5 stay consistently active across the whole word whenever
+   *   there are >= 2 candidates (protecting only 1–2 char stems like `ec2`/`v2`, tokens with digits or
+   *   with capitals after the first letter, and DIGIT_TERMS).
+   */
+  public get numberKeysActive(): boolean {
+    if (!this.preedit || this.literalMode) return false;
+    const res = this.lastQueryResult;
+    if (!res || res.showWindow === false || res.candidates.length < 2) return false;
+    if (this.selectionIsExplicit) return true;
+    if (!this.numberKeysPick) return false;
+    const raw = this.preedit;
+    if (raw.length < 3 || /[0-9]/.test(raw) || /[A-Z]/.test(raw.slice(1))) return false;
+    return true;
+  }
+
+  /** False when the digit belongs to the token (`gpt4`, `ipv6`, `ec2`, `v2`) or would pick what Space commits anyway. */
   private digitPicks(index: number, digit: string): boolean {
+    if (!this.numberKeysActive) return false;
+    // While browsing, every number on screen picks its candidate, including the typed word.
+    if (this.selectionIsExplicit) return true;
     const candidates = this.lastQueryResult?.candidates ?? [];
     const typed = this.preedit.toLowerCase();
     if (index === this.selectedIndex && candidates[index]?.word.toLowerCase() === typed) return false;
@@ -248,13 +287,6 @@ export class ImeSessionController {
     }
 
     if (e.altKey) {
-      // Option+digit picks a candidate.
-      if (this.preedit && /^[1-9]$/.test(key) && this.lastQueryResult) {
-        const idx = Number(key) - 1;
-        if (idx < this.lastQueryResult.candidates.length) {
-          return this.commitCandidateAt(idx, ' ', textBeforeCaret, true);
-        }
-      }
       // Option+Delete discards the word being typed.
       if (this.preedit && key === 'Backspace') {
         this.clearPreedit();
@@ -265,8 +297,9 @@ export class ImeSessionController {
       return { handled: false };
     }
 
-    // A digit picks the candidate with that number, unless it is part of what is being typed.
-    if (this.numberKeysPick && this.preedit && /^[1-9]$/.test(key) && !e.shiftKey) {
+    // A digit picks the candidate with that number when number keys are active (after ArrowDown/Up
+    // browsing by default, or directly while typing when numberKeysPick is enabled).
+    if (this.numberKeysActive && this.preedit && /^[1-9]$/.test(key) && !e.shiftKey) {
       const index = Number(key) - 1;
       const res = this.lastQueryResult;
       if (res && res.showWindow !== false && index < res.candidates.length && this.digitPicks(index, key)) {
@@ -299,9 +332,13 @@ export class ImeSessionController {
       return { handled: false };
     }
 
-    // Arrows move the highlight along the candidate row.
-    const forward = key === 'ArrowDown' || key === 'ArrowRight';
-    const backward = key === 'ArrowUp' || key === 'ArrowLeft';
+    // Up/Down browse candidates; Left/Right move the cursor unless already browsing the candidate row.
+    const verticalForward = key === 'ArrowDown';
+    const verticalBackward = key === 'ArrowUp';
+    const horizontalForward = this.selectionIsExplicit && key === 'ArrowRight';
+    const horizontalBackward = this.selectionIsExplicit && key === 'ArrowLeft';
+    const forward = verticalForward || horizontalForward;
+    const backward = verticalBackward || horizontalBackward;
     if (!e.shiftKey && this.preedit && (forward || backward)) {
       const count = this.lastQueryResult?.candidates.length ?? 0;
       if (count > 1 && this.lastQueryResult?.showWindow !== false) {
@@ -344,8 +381,8 @@ export class ImeSessionController {
       return this.commitChosen(' ', textBeforeCaret);
     }
 
-    // Enter confirms the letters exactly as typed and is consumed; after
-    // browsing it confirms the highlighted candidate. Shift+Enter confirms and reaches the application.
+    // Enter commits the typed letters and passes through to the application (send / newline in one press).
+    // Only after explicitly browsing candidates with arrows does Enter confirm the highlight without sending.
     if (key === 'Enter') {
       this.autoSpace = false;
       if (!this.preedit) {
@@ -355,7 +392,7 @@ export class ImeSessionController {
       if (!e.shiftKey && this.selectionIsExplicit) {
         return this.commitCandidateAt(this.selectedIndex, '', textBeforeCaret, true);
       }
-      return this.commitRaw('', Boolean(e.shiftKey));
+      return this.commitRaw('', true);
     }
 
     // From here on `key` is a single printable character.
