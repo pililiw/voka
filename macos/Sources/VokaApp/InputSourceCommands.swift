@@ -89,31 +89,16 @@ enum InputSourceCommands {
         return errors.isEmpty ? 0 : 1
     }
 
-    /// Load the language model in this process and time a series of requests.
-    private static func languageModelStatus(_ bundle: Bundle) -> Int32 {
-        guard let model = bundle.url(forResource: "lm", withExtension: "mlmodelc"),
-              let tokenizer = bundle.url(forResource: "lm-tokenizer", withExtension: "json") else {
-            output(["state": "missing"])
-            return 1
-        }
-        LanguageModel.shared.load(modelURL: model, tokenizerURL: tokenizer)
-        for _ in 0..<30 {
-            Thread.sleep(forTimeInterval: 0.05)
-            _ = LanguageModel.shared.scores(before: "Because of the bad ", words: ["wether", "weather", "whether"])
-        }
-        let latency = LanguageModel.shared.latency
-        output(["state": String(describing: LanguageModel.shared.state),
-                "medianMs": (latency?.median ?? 0).rounded(), "p95Ms": (latency?.p95 ?? 0).rounded(),
-                "limitMs": LanguageModel.defaultLatencyLimitMs])
-        return 0
-    }
-
     static func run(arguments: [String], bundle: Bundle = .main) -> Int32? {
         guard arguments.count > 1 else { return nil }
         let command = arguments[1]
         if command == "--validate-bundle" { return validate(bundle) }
         if command == "--input-source-status" { status(bundle); return 0 }
-        if command == "--language-model-status" { return languageModelStatus(bundle) }
+        if command == "--language-model-status" {
+            let diagnostic = SharedRuntime.modelDiagnostic()
+            output(diagnostic)
+            return ["off", "ready"].contains(diagnostic["state"] as? String ?? "") ? 0 : 1
+        }
         guard command == "--register-input-source" || command == "--select-input-source" else { return nil }
         guard let bundleID = bundle.bundleIdentifier else { return 1 }
         let sourceID = bundle.object(forInfoDictionaryKey: "TISInputSourceID") as? String ?? bundleID

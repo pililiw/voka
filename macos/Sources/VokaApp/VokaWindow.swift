@@ -54,7 +54,7 @@ final class SetupModel: ObservableObject {
     init(control: InputSourceControl = .system) {
         self.control = control
         state = control.state()
-        modelState = LanguageModel.shared.state
+        modelState = SharedRuntime.modelState
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -68,7 +68,7 @@ final class SetupModel: ObservableObject {
         let manual = current == .notEnabled
             && enableRequestedAt.map { now.timeIntervalSince($0) >= Self.manualStepsDelay } == true
         if manual != showsManualSteps { showsManualSteps = manual }
-        let model = LanguageModel.shared.state
+        let model = SharedRuntime.modelState
         if model != modelState { modelState = model }
     }
 
@@ -88,6 +88,7 @@ struct VokaWindowView: View {
     @ObservedObject var settings: Settings
     @ObservedObject var setup: SetupModel
     @State private var sample = ""
+    @FocusState private var editsSample: Bool
     @State private var showsAcknowledgements = false
     @State private var hoversAcknowledgements = false
     @State private var hoversWebsite = false
@@ -109,6 +110,8 @@ struct VokaWindowView: View {
         }
         .padding(20)
         .frame(width: Self.width)
+        // A click on an empty part of the window ends editing the sample text.
+        .background(Color.clear.contentShape(Rectangle()).onTapGesture { editsSample = false })
     }
 
     private var header: some View {
@@ -195,6 +198,7 @@ struct VokaWindowView: View {
             TextField(strings.tryPlaceholder, text: $sample, axis: .vertical)
                 .lineLimit(3...3)
                 .textFieldStyle(.roundedBorder)
+                .focused($editsSample)
                 .accessibilityLabel(strings.tryIt)
             detail(settings.numberKeysPick ? strings.keyReminder : strings.keyReminderWithoutNumbers)
         }

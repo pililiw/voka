@@ -36,9 +36,11 @@ public struct HostView: Decodable, Equatable {
     /// Candidate Tab commits, or -1.
     public var tabIndex: Int
     public var show: Bool
+    public var numberKeys: Bool?
     public var correction: HostCorrection?
     /// Words a language model may score before `rescore`; nil = nothing to score.
     public var lm: [String]?
+    public var decision: DecisionOptions?
 
     public init(
         handled: Bool, passThrough: Bool = false, deleteBack: Int = 0, commit: String? = nil,
@@ -155,6 +157,11 @@ public final class JSEngine {
 
     public func flush(_ sid: Int) -> HostView? {
         view("flush", [sid])
+    }
+
+    public func decide(_ sid: Int, answer: WordDecision) -> HostView? {
+        guard let data = try? JSONEncoder().encode(answer) else { return nil }
+        return view("decide", [sid, String(decoding: data, as: UTF8.self)])
     }
 
     public func rescore(_ sid: Int, scoresJSON: String) -> HostView? {

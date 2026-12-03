@@ -112,8 +112,8 @@ extension StringTable {
         modelOff: "Model off.",
         modelPaused: "Paused while this Mac is busy; it resumes by itself.",
         modelUnavailable: "Model not available on this Mac.",
-        numberKeys: "Number keys pick candidates",
-        numberKeysDetail: "Press a number to pick the candidate it is shown with.",
+        numberKeys: "Number keys pick while typing",
+        numberKeysDetail: "When on, 1–5 pick a candidate while you type. When off, digits are typed as text; press ↓ first to pick with 1–5.",
 
         privacy: "Privacy: everything stays on this Mac",
         acknowledgements: "Acknowledgements",
@@ -167,8 +167,8 @@ extension StringTable {
         modelOff: "模型已关闭。",
         modelPaused: "这台 Mac 较忙，已暂停，稍后会自动恢复。",
         modelUnavailable: "模型在这台 Mac 上不可用。",
-        numberKeys: "数字键选词",
-        numberKeysDetail: "按数字键选择对应编号的候选词。",
+        numberKeys: "打字时直接用数字键选词",
+        numberKeysDetail: "开启后，打字时按 1–5 直接选词。关闭时数字作为文字输入，先按 ↓ 再用 1–5 选词。",
 
         privacy: "隐私：所有内容都留在这台 Mac 上",
         acknowledgements: "致谢与许可",
