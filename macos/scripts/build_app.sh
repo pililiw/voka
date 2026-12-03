@@ -33,6 +33,10 @@ echo "==> Assembling $APP_BUNDLE"
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$RESOURCES"
 cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/VokaIME"
+# Workaround for https://github.com/swiftlang/swift-build/issues/1887
+MIN_SYSTEM="$(/usr/libexec/PlistBuddy -c 'Print :LSMinimumSystemVersion' "$MACOS_DIR/Resources/Info.plist")"
+xcrun vtool -set-build-version macos "$MIN_SYSTEM" "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+  -output "$APP_BUNDLE/Contents/MacOS/VokaIME" "$APP_BUNDLE/Contents/MacOS/VokaIME"
 strip -S -x "$APP_BUNDLE/Contents/MacOS/VokaIME"
 cp "$MACOS_DIR/Resources/Info.plist" "$APP_BUNDLE/Contents/Info.plist"
 cp "$MACOS_DIR/Resources/engine.js" "$ROOT_DIR/data/dict.json" "$RESOURCES/"
