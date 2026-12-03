@@ -21,8 +21,8 @@ const SCENES = [
     en: 'Hard words, spelled roughly', zh: '难拼的词，大概拼对就行' },
   { keys: 'Thx, the bhvr is exactly what I expectd. ', expect: 'Thanks, the behavior is exactly what I expected. ',
     en: 'Skip the vowels', zh: '只打辅音也认得' },
-  { keys: 'Yesterday he go to a interview ', expect: 'Yesterday he went to an interview ',
-    en: 'Small grammar slips, fixed as you type', zh: '顺手改掉基础语法' },
+  { keys: 'Yesterday he go⇥to a interview ', expect: 'Yesterday he went to an interview ',
+    en: 'Grammar slips, fixed with Tab', zh: '语法小错，按 Tab 改正' },
   { keys: 'Because of the bad wether ', expect: 'Because of the bad weather ', model: true,
     en: 'Local AI reads the sentence', zh: '本地 AI 读懂整句' },
   { keys: 'I recom⇥this infras⇥', expect: 'I recommend this infrastructure ',
@@ -87,6 +87,7 @@ function play(scene) {
       preedit: view.preedit,
       candidates: view.show ? view.candidates.slice(0, 5) : [],
       selected: view.selected,
+      numberKeys: view.numberKeys,
       tabIndex: view.tabIndex,
       keycap: special,
       byModel: special === 'Space' && decidedByModel,
@@ -141,7 +142,7 @@ function drawFrame(frame, scene, lang) {
       const gloss = selected ? c.gloss : c.gloss.split('；')[0];
       const mark = selected ? (lang === 'zh' ? '空格' : 'Space') : i === frame.tabIndex ? 'Tab' : '';
       const parts = [
-        { s: String(i + 1), size: 13, role: 'num' },
+        { s: frame.numberKeys ? String(i + 1) : '', size: 13, role: 'num' },
         { s: c.word, size: 19, role: 'word' },
         { s: gloss, size: 14, role: 'gloss' },
         { s: mark, size: 12, role: 'mark' },
