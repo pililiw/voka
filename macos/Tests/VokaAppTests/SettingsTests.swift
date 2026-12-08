@@ -47,10 +47,10 @@ final class SettingsTests: XCTestCase {
         XCTAssertEqual(english.meanings, "zh-Hans")
     }
 
-    func testTheOtherSettingsStartOn() {
+    func testTheOtherSettingsStartWithExpectedDefaults() {
         let settings = settings(["en"])
         XCTAssertTrue(settings.localAI)
-        XCTAssertTrue(settings.numberKeysPick)
+        XCTAssertFalse(settings.numberKeysPick)
     }
 
     func testDefaultsAreNotStoredUntilTheUserChoosesSomething() {
@@ -63,12 +63,12 @@ final class SettingsTests: XCTestCase {
         let first = settings(["zh-Hans"])
         first.meanings = Settings.meaningsOff
         first.localAI = false
-        first.numberKeysPick = false
+        first.numberKeysPick = true
 
         let second = settings(["zh-Hans"])
         XCTAssertEqual(second.meanings, Settings.meaningsOff)
         XCTAssertFalse(second.localAI)
-        XCTAssertFalse(second.numberKeysPick)
+        XCTAssertTrue(second.numberKeysPick)
 
         second.meanings = GlossLanguage.simplifiedChinese.code
         XCTAssertEqual(settings(["en"]).meanings, "zh-Hans")
@@ -106,24 +106,42 @@ final class SettingsTests: XCTestCase {
 
     // MARK: Local AI
 
-    private final class FixedScorer: CandidateScorer {
+    private final class FixedScorer: WordDecisionModel {
         var calls = 0
-        func scores(before: String, words: [String]) -> [String: Double]? {
+        var whileDeciding: () -> Void = {}
+        func decide(before: String, options: DecisionOptions) -> WordDecision? {
             calls += 1
-            return Dictionary(uniqueKeysWithValues: words.map { ($0, -1.0) })
+            whileDeciding()
+            return WordDecision(typed: options.typed, spaceChoice: options.typed)
         }
     }
 
-    func testTheScorerAnswersOnlyWhileLocalAIIsOn() {
+    func testTheScorerAnswersOnlyWhileLocalAIIsOn() throws {
+        let options = try JSONDecoder().decode(DecisionOptions.self, from: Data(#"{"typed":"a","spaceDefault":"a","candidates":[]}"#.utf8))
         let base = FixedScorer()
-        let scorer = SwitchableScorer(base, isEnabled: false)
-        XCTAssertNil(scorer.scores(before: "", words: ["a"]))
+        let scorer = SwitchableDecisionModel(base, isEnabled: false)
+        XCTAssertNil(scorer.decide(before: "", options: options))
         XCTAssertEqual(base.calls, 0, "the model is not asked while the setting is off")
         scorer.isEnabled = true
-        XCTAssertEqual(scorer.scores(before: "", words: ["a"]), ["a": -1.0])
+        XCTAssertEqual(scorer.decide(before: "", options: options)?.spaceChoice, "a")
         scorer.isEnabled = false
-        XCTAssertNil(scorer.scores(before: "", words: ["a"]))
+        XCTAssertNil(scorer.decide(before: "", options: options))
         XCTAssertEqual(base.calls, 1)
+    }
+
+    func testSwitchingModelsWhileScoringDiscardsThatResult() throws {
+        let options = try JSONDecoder().decode(DecisionOptions.self, from: Data(#"{"typed":"a","spaceDefault":"a","candidates":[]}"#.utf8))
+        let first = FixedScorer()
+        let second = FixedScorer()
+        let scorer = SwitchableDecisionModel(first, isEnabled: true)
+        let revision = scorer.revision
+        first.whileDeciding = { [weak scorer] in scorer?.select(second, isEnabled: true) }
+
+        XCTAssertNil(scorer.decide(before: "", options: options))
+        XCTAssertNotEqual(scorer.revision, revision)
+        XCTAssertEqual(scorer.decide(before: "", options: options)?.spaceChoice, "a")
+        XCTAssertEqual(first.calls, 1)
+        XCTAssertEqual(second.calls, 1)
     }
 
     func testLocalAIStatus() {

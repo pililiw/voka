@@ -81,10 +81,17 @@ describe('host API', () => {
       expect(v.passThrough).toBe(true);
     }
   });
-  it('moves the highlight with Left / Right, as with Up / Down', () => {
+  it('lets Left / Right move the cursor until candidate browsing starts with Up / Down', () => {
     const sid = host.newSession();
     word(sid, 'manag');
-    let v = key(sid, 'ArrowRight');
+    // Before browsing, Left/Right preserve the preedit and pass through to move the caret.
+    const moved = key(sid, 'ArrowLeft');
+    expect(moved.commit).toBe('manag');
+    expect(moved.passThrough).toBe(true);
+    expect(moved.preedit).toBe('');
+
+    word(sid, 'manag');
+    let v = key(sid, 'ArrowDown');
     expect(v.commit).toBeNull();
     expect(v.preedit).toBe('manag');
     expect(v.selected).toBe(1);
@@ -106,20 +113,20 @@ describe('host API', () => {
     expect(v.selected).toBe(0);
     expect(key(sid, ' ').commit).toBe('manage ');
   });
-  it('Enter while composing confirms the typed letters and is consumed; the next Enter belongs to the application', () => {
+  it('Enter commits raw and passes through when not browsing, and confirms without sending after browsing', () => {
     const normal = host.newSession();
     word(normal, 'hello');
     const enter = key(normal, 'Enter');
     expect(enter.commit).toBe('hello');
     expect(enter.handled).toBe(true);
-    expect(enter.passThrough).toBe(false);
+    expect(enter.passThrough).toBe(true);
     expect(enter.preedit).toBe('');
-    // nothing is being composed any more: this Enter is the application's (send / new line)
-    expect(key(normal, 'Enter', 'hello').handled).toBe(false);
-    // shorthand is expanded on Space but Enter keeps it exactly as typed
+    // shorthand is expanded on Space but Enter keeps it as typed and sends/newlines in one press
     const shorthand = host.newSession();
     word(shorthand, 'thx');
-    expect(key(shorthand, 'Enter').commit).toBe('thx');
+    const shorthandEnter = key(shorthand, 'Enter');
+    expect(shorthandEnter.commit).toBe('thx');
+    expect(shorthandEnter.passThrough).toBe(true);
     const expanded = host.newSession();
     word(expanded, 'thx');
     expect(key(expanded, ' ').commit).toBe('thanks ');
@@ -176,7 +183,7 @@ describe('host API', () => {
     // A known word is never offered to the model.
     expect(typeWord('weather').v.lm).toBeNull();
   });
-  it('picks a candidate with its number, unless the digit is part of the token or the option is off', () => {
+  it('keeps bare digits literal while typing by default (Scheme A), activates 1–5 on ArrowDown, and supports direct-pick option (Scheme B)', () => {
     const typeAll = (text: string) => {
       const sid = host.newSession();
       let out = '';
@@ -188,12 +195,35 @@ describe('host API', () => {
       return out + ((JSON.parse(host.flush(sid)) as HostView).commit ?? '');
     };
     const second = word(host.newSession(), 'manag').candidates[1].word;
-    expect(typeAll('manag2')).toContain(`${second} `);
+    // Scheme A default: digits are ALWAYS literal during normal typing (zero mid-word flipping)
+    expect(word(host.newSession(), 'manag').numberKeys).toBe(false);
+    expect(word(host.newSession(), 'phase').numberKeys).toBe(false);
+    expect(word(host.newSession(), 'ec').numberKeys).toBe(false);
+    expect(typeAll('manag2 ')).toBe('manag2 ');
     expect(typeAll('gpt4 ')).toBe('gpt4 ');
     expect(typeAll('user1 ')).toBe('user1 ');
-    host.setOptions(JSON.stringify({ numberKeysPick: false }));
-    expect(typeAll('manag2 ')).toBe('manag2 ');
+    expect(typeAll('phase1 ')).toBe('phase1 ');
+    expect(typeAll('ec2 ')).toBe('ec2 ');
+    expect(typeAll('v2 ')).toBe('v2 ');
+    expect(typeAll('top3 ')).toBe('top3 ');
+    expect(typeAll('Qwen3 ')).toBe('Qwen3 ');
+    expect(typeAll('llama3 ')).toBe('llama3 ');
+
+    // Pressing ArrowDown enters candidate browsing and lights up 1–5 immediately
+    const browse = host.newSession();
+    word(browse, 'manag');
+    const browsed = key(browse, 'ArrowDown');
+    expect(browsed.numberKeys).toBe(true);
+    expect(key(browse, '2').commit).toBe(`${second} `);
+    host.endSession(browse);
+
+    // Scheme B option: 1–5 stay consistently active across the whole word when enabled
     host.setOptions(JSON.stringify({ numberKeysPick: true }));
+    expect(word(host.newSession(), 'manag').numberKeys).toBe(true);
+    expect(typeAll('manag2')).toContain(`${second} `);
+    expect(typeAll('ec2 ')).toBe('ec2 ');
+    expect(typeAll('gpt4 ')).toBe('gpt4 ');
+    host.setOptions(JSON.stringify({ numberKeysPick: false }));
   });
   it('preserves Shift+Enter even while browsing candidates', () => {
     const sid = host.newSession();
@@ -216,5 +246,43 @@ describe('host API', () => {
     const v = key(sid, ' ', 'a ', false, { canReplaceBefore: false });
     expect(v.deleteBack).toBe(0);
     expect(v.commit).toBe('apple ');
+  });
+});
+
+describe('replaceable word decisions', () => {
+  const before = 'because of the bad ';
+  function start(typed: string) {
+    const sid = host.newSession();
+    let view!: HostView;
+    for (const c of typed) view = key(sid, c, before);
+    return { sid, view };
+  }
+  it('lets the model put a prefix completion on Tab while preserving the Space choice', () => {
+    for (const commit of [' ', 'Tab']) {
+      const { sid, view } = start('wea');
+      const extra = view.decision!.candidates.find((c) => c.mayComplete && !view.candidates.some((m) => m.word === c.word))!;
+      expect(extra.word).toMatch(/^wea/);
+      const next: HostView = JSON.parse(host.decide(sid, JSON.stringify({ typed: 'wea', spaceChoice: extra.word, tabChoice: extra.word })));
+      expect(next.candidates[next.tabIndex].word).toBe(extra.word);
+      expect(key(sid, commit, before).commit).toBe((commit === ' ' ? view.candidates[0].word : extra.word) + ' ');
+      host.endSession(sid);
+    }
+  });
+  it('accepts a direct spelling decision and rejects stale, malformed or out-of-menu answers', () => {
+    const { sid, view } = start('foto');
+    expect(view.decision?.candidates.some((c) => c.mayCorrect && c.word === 'photo')).toBe(true);
+    for (const answer of ['{', '{"typed":"fot","spaceChoice":"photo"}', '{"typed":"foto","spaceChoice":"nowhere"}']) {
+      expect(JSON.parse(host.decide(sid, answer)).candidates).toEqual(view.candidates);
+    }
+    host.decide(sid, '{"typed":"foto","spaceChoice":"photo"}');
+    expect(key(sid, ' ', before).commit).toBe('photo ');
+    host.endSession(sid);
+  });
+  it('leaves a manually highlighted word in control of Tab', () => {
+    const { sid } = start('wea');
+    const chosen = key(sid, 'ArrowDown', before);
+    host.decide(sid, '{"typed":"wea","tabChoice":"weather"}');
+    expect(key(sid, 'Tab', before).commit).toBe(chosen.candidates[chosen.selected].word + ' ');
+    host.endSession(sid);
   });
 });

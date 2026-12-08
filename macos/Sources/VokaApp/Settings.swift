@@ -65,7 +65,7 @@ final class Settings: ObservableObject {
             meanings = GlossLanguage.preferred(among: preferredLanguages)?.code ?? Self.meaningsOff
         }
         localAI = defaults.object(forKey: Key.localAI) as? Bool ?? true
-        numberKeysPick = defaults.object(forKey: Key.numberKeysPick) as? Bool ?? true
+        numberKeysPick = defaults.object(forKey: Key.numberKeysPick) as? Bool ?? false
     }
 
     var showsMeanings: Bool { meanings != Self.meaningsOff }
@@ -96,24 +96,56 @@ final class Settings: ObservableObject {
     }
 }
 
-/// Passes requests to `base` while enabled and has no opinion otherwise, so sessions that already
-/// exist follow the Local AI setting.
-final class SwitchableScorer: CandidateScorer {
-    private let base: CandidateScorer
+/// Lets existing sessions follow the model choice and discards results from an earlier choice.
+final class SwitchableDecisionModel: WordDecisionModel {
     private let lock = NSLock()
+    private var base: WordDecisionModel?
     private var enabled: Bool
+    private var generation: UInt64 = 0
 
-    init(_ base: CandidateScorer, isEnabled: Bool) {
+    init(_ base: WordDecisionModel?, isEnabled: Bool) {
         self.base = base
         enabled = isEnabled
     }
 
     var isEnabled: Bool {
-        get { lock.lock(); defer { lock.unlock() }; return enabled }
-        set { lock.lock(); enabled = newValue; lock.unlock() }
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return enabled && base != nil
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            if enabled != newValue {
+                enabled = newValue
+                generation &+= 1
+            }
+        }
     }
 
-    func scores(before: String, words: [String]) -> [String: Double]? {
-        isEnabled ? base.scores(before: before, words: words) : nil
+    var revision: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
+    func select(_ model: WordDecisionModel?, isEnabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        if base !== model || enabled != isEnabled {
+            base = model
+            enabled = isEnabled
+            generation &+= 1
+        }
+    }
+
+    func decide(before: String, options: DecisionOptions) -> WordDecision? {
+        lock.lock()
+        let scorer = enabled ? base : nil
+        let startingRevision = generation
+        lock.unlock()
+        let result = scorer?.decide(before: before, options: options)
+        return revision == startingRevision ? result : nil
     }
 }

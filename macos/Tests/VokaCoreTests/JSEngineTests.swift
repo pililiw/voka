@@ -132,7 +132,7 @@ final class JSEngineTests: XCTestCase {
 
     func testOptionsDecideWhetherDigitsPick() throws {
         let e = try engineOrSkip()
-        defer { e.setOptions(json: #"{"numberKeysPick": true}"#) }
+        defer { e.setOptions(json: #"{"numberKeysPick": false}"#) }
 
         /// Type `recom`, then the digit of the Tab candidate; returns that candidate and the view after the digit.
         func typeDigit(_ sid: Int) throws -> (word: String, view: HostView) {
@@ -147,22 +147,23 @@ final class JSEngineTests: XCTestCase {
 
         let existing = e.newSession()
         defer { e.endSession(existing) }
+        // Default (Scheme A): digits stay literal during normal typing until ArrowDown enters browsing.
         var typed = try typeDigit(existing)
-        XCTAssertEqual(typed.view.commit, typed.word + " ", "digits pick by default")
+        XCTAssertNotEqual(typed.view.commit, typed.word + " ", "digits stay literal by default")
+        XCTAssertTrue(typed.view.preedit.hasPrefix("recom"), "the digit is typed, the word goes on")
 
-        // The option reaches sessions that exist and sessions made afterwards.
-        e.setOptions(json: #"{"numberKeysPick": false}"#)
+        // Turning direct digit picking on reaches existing and newly created sessions.
+        e.setOptions(json: #"{"numberKeysPick": true}"#)
         typed = try typeDigit(existing)
-        XCTAssertNotEqual(typed.view.commit, typed.word + " ")
+        XCTAssertEqual(typed.view.commit, typed.word + " ")
         let fresh = e.newSession()
         defer { e.endSession(fresh) }
         typed = try typeDigit(fresh)
-        XCTAssertNotEqual(typed.view.commit, typed.word + " ")
-        XCTAssertTrue(typed.view.preedit.hasPrefix("recom"), "the digit is typed, the word goes on")
-
-        e.setOptions(json: #"{"numberKeysPick": true}"#)
-        typed = try typeDigit(fresh)
         XCTAssertEqual(typed.view.commit, typed.word + " ")
+
+        e.setOptions(json: #"{"numberKeysPick": false}"#)
+        typed = try typeDigit(fresh)
+        XCTAssertNotEqual(typed.view.commit, typed.word + " ")
         XCTAssertEqual(e.engineLastError(), "")
     }
 
@@ -176,11 +177,11 @@ final class JSEngineTests: XCTestCase {
         XCTAssertNil(try XCTUnwrap(e.flush(sid)).commit)
     }
 
-    func testSpaceCorrectsAndEnterKeepsWhatWasTyped() throws {
+    func testSpaceCorrectsAndEnterPassesThroughWithoutBrowsing() throws {
         let e = try engineOrSkip()
         XCTAssertEqual(type(e, "teh ", before: ""), "the ")
-        XCTAssertEqual(type(e, "hello⏎", before: ""), "hello")
-        XCTAssertEqual(type(e, "hello⏎⏎", before: ""), "hello\n")
+        XCTAssertEqual(type(e, "hello⏎", before: ""), "hello\n")
+        XCTAssertEqual(type(e, "hello⎋", before: ""), "hello")
     }
 
     func testPunctuationCommitsRestoreAndSelection() throws {

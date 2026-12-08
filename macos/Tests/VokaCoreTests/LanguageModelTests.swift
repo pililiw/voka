@@ -1,3 +1,4 @@
+import CryptoKit
 import CoreML
 import Foundation
 import XCTest
@@ -42,7 +43,9 @@ final class LanguageModelTests: XCTestCase {
         let weights = package.appendingPathComponent("Data/com.apple.CoreML/weights/weight.bin")
         let attributes = try FileManager.default.attributesOfItem(atPath: weights.path)
         let stamp = Int((attributes[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)
-        let cache = repoRoot.appendingPathComponent("macos/.build/lm/\(attributes[.size] ?? 0)-\(stamp)")
+        let graph = try Data(contentsOf: package.appendingPathComponent("Data/com.apple.CoreML/model.mlmodel"))
+        let graphID = SHA256.hash(data: graph).prefix(8).map { String(format: "%02x", $0) }.joined()
+        let cache = repoRoot.appendingPathComponent("macos/.build/lm/\(graphID)-\(attributes[.size] ?? 0)-\(stamp)")
         let compiled = cache.appendingPathComponent("lm.mlmodelc")
         if !FileManager.default.fileExists(atPath: compiled.path) {
             try? FileManager.default.removeItem(at: cache.deletingLastPathComponent())
@@ -217,19 +220,30 @@ final class LanguageModelTests: XCTestCase {
         return engine
     }()
 
+    /// Simulate a writer who has seen the refreshed menu before pressing a commit key.
+    private func presentPending(_ driver: JSSessionDriver) {
+        let deadline = Date().addingTimeInterval(3)
+        while driver.isScoring && Date() < deadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.002))
+        }
+        XCTAssertFalse(driver.isScoring)
+    }
+
     /// What Space commits after typing `word` at the end of `before`.
     private func commit(_ word: String, after before: String, scorer: CandidateScorer?) throws -> String? {
         let engine = Self.engine
         if !engine.isReady, engine.lastError.contains("not found") {
             throw XCTSkip("\(engine.lastError) - run `node scripts/build-engine-bundle.mjs` first (npm run macos:test does)")
         }
-        let driver = try XCTUnwrap(JSSessionDriver(engine: engine, scorer: scorer, commitWait: 2), engine.lastError)
+        let driver = try XCTUnwrap(JSSessionDriver(engine: engine, scorer: scorer), engine.lastError)
         let length = (before as NSString).length
         let context = EditContext(selection: NSRange(location: length, length: 0),
                                   marked: NSRange(location: NSNotFound, length: 0)) { range in
             NSMaxRange(range) <= length ? (before as NSString).substring(with: range) : nil
         }
+        driver.onRescored = { _ in }
         for character in word { _ = driver.key(KeyInput(key: String(character)), context: context) }
+        presentPending(driver)
         return driver.key(KeyInput(key: " "), context: context).commit
     }
 
@@ -241,7 +255,8 @@ final class LanguageModelTests: XCTestCase {
 
     /// Types `keys` after `before` through a driver that uses the real model; returns what was added.
     private func type(_ keys: String, after before: String, scorer: CandidateScorer) throws -> String {
-        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: scorer, commitWait: 2), Self.engine.lastError)
+        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: scorer), Self.engine.lastError)
+        driver.onRescored = { _ in }
         var document = before
         for character in keys {
             let length = (document as NSString).length
@@ -251,6 +266,7 @@ final class LanguageModelTests: XCTestCase {
                 NSMaxRange(range) <= length ? (snapshot as NSString).substring(with: range) : nil
             }
             let key = character == "\t" ? "Tab" : String(character)
+            if !character.isLetter { presentPending(driver) }
             let view = driver.key(KeyInput(key: key), context: context)
             if view.handled, let commit = view.commit {
                 document = String(document.dropLast(view.deleteBack)) + commit
@@ -304,18 +320,36 @@ final class LanguageModelTests: XCTestCase {
 
     func testKeysDoNotWaitForASlowScorer() throws {
         let before = "Because of the bad "
-        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: SlowScorer(delay: 1.5), commitWait: 0.02))
+        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: SlowScorer(delay: 1.5)))
         let started = Date()
         for character in "wether" { _ = driver.key(KeyInput(key: String(character)), context: context(before)) }
-        // Space waits no longer than `commitWait`; without scores the engine's decision stands.
+        // Space commits the order returned to the host without waiting for a new result.
         XCTAssertEqual(driver.key(KeyInput(key: " "), context: context(before)).commit, "wether ")
         // Seven keys take far less than one answer from the scorer, also on a slow machine.
         XCTAssertLessThan(Date().timeIntervalSince(started), 1.0)
     }
 
+    func testSpaceCommitsTheDisplayedWordWhenAResultHasNotBeenPresented() throws {
+        let before = "Because of the bad "
+        let answered = DispatchSemaphore(value: 0)
+        let scorer = FixedScorer { word in
+            if word == "wether" { answered.signal() }
+            return word == "weather" ? -2 : word == "wether" ? -22 : -12
+        }
+        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: scorer))
+        driver.onRescored = { _ in XCTFail("A superseded request refreshed the menu") }
+        var view = HostView.unhandled
+        for letter in "wether" { view = driver.key(KeyInput(key: String(letter)), context: context(before)) }
+        XCTAssertEqual(view.candidates[view.selected].word, "wether")
+        // Keep the main thread busy so Swift cannot yet display the scoring queue's result.
+        XCTAssertEqual(answered.wait(timeout: .now() + 4), .success)
+        XCTAssertEqual(driver.key(KeyInput(key: " "), context: context(before)).commit, "wether ")
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+    }
+
     func testScoresThatArriveAfterAKeyRefreshTheCandidates() throws {
         let before = "Because of the bad "
-        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: SlowScorer(delay: 0.05), commitWait: 2))
+        let driver = try XCTUnwrap(JSSessionDriver(engine: Self.engine, scorer: SlowScorer(delay: 0.05)))
         let refreshed = expectation(description: "candidates refreshed")
         var first: String?
         driver.onRescored = { view in

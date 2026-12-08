@@ -1,4 +1,5 @@
 import Foundation
+import VokaCore
 import XCTest
 @testable import VokaApp
 

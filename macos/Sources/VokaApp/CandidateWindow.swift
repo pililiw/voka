@@ -70,11 +70,12 @@ public final class CandidateWindowController: NSObject {
         stackView.orientation = .horizontal
         stackView.alignment = .centerY
 
+        let showNumbers = view.numberKeys ?? settings.numberKeysPick
         for (idx, cand) in view.candidates.enumerated() {
             let isSelected = (idx == view.selected)
             stackView.addArrangedSubview(makeCandidateItemView(
                 index: idx,
-                number: settings.numberKeysPick ? idx + 1 : nil,
+                number: showNumbers ? idx + 1 : nil,
                 candidate: cand,
                 showsMeaning: settings.showsMeanings,
                 isSelected: isSelected,

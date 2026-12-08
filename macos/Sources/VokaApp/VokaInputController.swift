@@ -31,11 +31,12 @@ enum SharedRuntime {
         return engine
     }()
 
-    /// The language model behind a switch, so that sessions follow the Local AI setting as it changes.
-    static let scorer = SwitchableScorer(LanguageModel.shared, isEnabled: Settings.shared.localAI)
+    static let decisionModel = SwitchableDecisionModel(nil, isEnabled: false)
+    private static var nativeModel: LanguageModel?
+    private static var isActive = false
 
     static func makeDriver() -> SessionDriver {
-        if js.isReady, let driver = JSSessionDriver(engine: js, scorer: scorer) {
+        if js.isReady, let driver = JSSessionDriver(engine: js, model: decisionModel) {
             return driver
         }
         return PassthroughSessionDriver()
@@ -50,35 +51,66 @@ enum SharedRuntime {
 
     /// Bring the language model in line with the Local AI setting: loaded in the background when on
     /// (typing does not wait for it), released when off.
-    static func applyLocalAI(_ isOn: Bool) {
-        scorer.isEnabled = isOn
-        let model = LanguageModel.shared
-        guard isOn else {
-            if model.state != .notLoaded { model.unload() }
-            return
-        }
-        switch model.state {
-        case .notLoaded, .failed:
-            if let files = languageModelFiles {
-                model.loadInBackground(modelURL: files.model, tokenizerURL: files.tokenizer)
+    private static func configure(isOn: Bool) {
+        guard isOn != isActive else { return }
+        decisionModel.select(nil, isEnabled: false)
+        nativeModel?.unload()
+        nativeModel = nil
+        isActive = isOn
+        guard isOn, let files = languageModelFiles else { return }
+        let model = LanguageModel()
+        nativeModel = model
+        model.loadInBackground(modelURL: files.model, tokenizerURL: files.tokenizer)
+        decisionModel.select(model, isEnabled: true)
+    }
+
+    /// Used by the diagnostic command before InputMethodKit starts. No input source or preferences
+    /// are changed. The model loads the same way as when Local AI is turned on in Settings.
+    static func modelDiagnostic() -> [String: Any] {
+        let settings = Settings.shared
+        configure(isOn: settings.localAI)
+        defer { configure(isOn: false) }
+        let name = "ettin-decoder-17m"
+        guard settings.localAI else { return ["model": name, "state": "off"] }
+        let limit = Date().addingTimeInterval(65)
+        while Date() < limit {
+            if let nativeModel {
+                switch nativeModel.state {
+                case .notLoaded, .loading: break
+                case .ready:
+                    for _ in 0..<30 {
+                        _ = nativeModel.scores(before: "because of the bad ", words: ["wether", "weather", "whether"])
+                    }
+                    return ["model": name, "state": String(describing: nativeModel.state), "medianMs": nativeModel.latency?.median ?? 0,
+                            "p95Ms": nativeModel.latency?.p95 ?? 0, "limitMs": LanguageModel.defaultLatencyLimitMs]
+                case .tooSlow: return ["model": name, "state": "too slow"]
+                case .failed: return ["model": name, "state": "unavailable"]
+                }
+            } else {
+                return ["model": name, "state": "missing"]
             }
-        case .loading, .ready, .tooSlow:
-            break
+            RunLoop.current.run(until: Date().addingTimeInterval(0.025))
         }
+        return ["model": name, "state": "timed out"]
+    }
+
+    static func forgetContext() {
+        nativeModel?.forgetContext()
     }
 
     private static var settingsObservers: [AnyCancellable] = []
 
-    /// Apply the settings now and whenever one changes.
     static func follow(_ settings: Settings) {
         settingsObservers = [
             settings.$numberKeysPick.sink { js.setOptions(json: Settings.engineOptionsJSON(numberKeysPick: $0)) },
-            settings.$localAI.sink { isOn in if js.isReady { applyLocalAI(isOn) } }
+            settings.$localAI.sink { isOn in if js.isReady { configure(isOn: isOn) } }
         ]
     }
 
+    static var modelState: LanguageModel.State { nativeModel?.state ?? .notLoaded }
+
     private static var languageModelStatus: String {
-        let model = LanguageModel.shared
+        guard let model = nativeModel else { return "" }
         let strings = Strings.current
         switch model.state {
         case .notLoaded: return ""
@@ -91,24 +123,21 @@ enum SharedRuntime {
 
     static var engineStatus: String {
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        if js.isReady {
-            return "Voka \(version)\(languageModelStatus)"
-        }
+        if js.isReady { return "Voka \(version)\(languageModelStatus)" }
         return "Voka \(version) · \(Strings.current.passingThrough(firstLine(js.lastError)))"
     }
 
     /// The state of the engine and of the model in fixed words. It quotes no error, so it is safe to log.
     static var logStatus: String {
-        let engine = js.isReady ? "ready" : "unavailable"
         let model: String
-        switch LanguageModel.shared.state {
-        case .notLoaded: model = "not loaded"
-        case .loading: model = "loading"
-        case .ready: model = "ready"
-        case .tooSlow: model = "too slow"
-        case .failed: model = "failed"
+        switch nativeModel?.state {
+        case nil, .notLoaded?: model = "not loaded"
+        case .loading?: model = "loading"
+        case .ready?: model = "ready"
+        case .tooSlow?: model = "too slow"
+        case .failed?: model = "failed"
         }
-        return "engine \(engine), model \(model)"
+        return "engine \(js.isReady ? "ready" : "unavailable"), model \(model)"
     }
 
     static func firstLine(_ text: String) -> String {
@@ -134,7 +163,7 @@ public final class VokaInputController: IMKInputController {
     override public func activateServer(_ sender: Any!) {
         super.activateServer(sender)
         if session.failureReason != nil { session = SharedRuntime.makeDriver() }
-        session.onRescored = { [weak self] view in self?.showHeld(rescored: view) }
+        session.onRescored = { [weak self] view in self?.showRescored(view) }
         lastClient = sender as? IMKTextInput
         clientBundleId = lastClient?.bundleIdentifier() ?? ""
 
@@ -165,7 +194,7 @@ public final class VokaInputController: IMKInputController {
     override public func deactivateServer(_ sender: Any!) {
         flushComposition(to: sender as? IMKTextInput)
         // The user left this text: what was read around the caret there is not kept.
-        LanguageModel.shared.forgetContext()
+        SharedRuntime.forgetContext()
         super.deactivateServer(sender)
     }
 
@@ -239,15 +268,17 @@ public final class VokaInputController: IMKInputController {
         lastClient = client
 
         // Never intercept Secure Event Input (password fields), terminal apps,
-        // or Cmd / Ctrl shortcuts: keep what was typed and step aside.
+        // or Ctrl shortcuts: keep what was typed and step aside.
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        let isShortcut = flags.contains(.command) || flags.contains(.control)
         let isSecureInput = IsSecureEventInputEnabled()
-        if isSecureInput || isPassthroughApp || isShortcut {
+        if isSecureInput || isPassthroughApp || flags.contains(.control) {
             flushComposition(to: client)
-            if isSecureInput { LanguageModel.shared.forgetContext() }
+            if isSecureInput { SharedRuntime.forgetContext() }
             return false
         }
+        // Command shortcuts go to the app untouched. Committing here would make the app drop the
+        // shortcut; macOS calls commitComposition when the shortcut ends the composition.
+        if flags.contains(.command) { return false }
 
         let option = flags.contains(.option)
         guard let key = Self.keyName(for: event, option: option) else {
@@ -262,6 +293,7 @@ public final class VokaInputController: IMKInputController {
 
         let context = readContext(client: client)
         correctionAnchor = nil
+
         let raw = session.preedit
         let view = session.key(input, context: context)
         if view.handled {
@@ -274,50 +306,24 @@ public final class VokaInputController: IMKInputController {
         return false
     }
 
-    /// Candidates held back while their scores are computed, so that the window changes once per key
-    /// instead of showing the engine's order and then the final one.
-    private var heldCandidates: (view: HostView, caretRect: NSRect)?
-    private var heldDeadline: DispatchWorkItem?
-    /// Longer than the model usually takes; after this the engine's order is shown as it is.
-    private static let holdCandidates: TimeInterval = 0.05
-
-    private func hold(_ view: HostView, caretRect: NSRect) {
-        heldDeadline?.cancel()
-        heldCandidates = (view, caretRect)
-        let deadline = DispatchWorkItem { [weak self] in self?.showHeld(rescored: nil) }
-        heldDeadline = deadline
-        DispatchQueue.main.asyncAfter(deadline: .now() + Self.holdCandidates, execute: deadline)
-    }
+    private var candidateRect: NSRect?
 
     private func hideCandidates() {
-        dropHeld()
+        candidateRect = nil
         CandidateWindowController.shared.hide()
     }
 
-    private func dropHeld() {
-        heldDeadline?.cancel()
-        heldDeadline = nil
-        heldCandidates = nil
-    }
-
-    /// Show the held candidates, in the order the scores gave them if there is one.
-    private func showHeld(rescored: HostView?) {
-        let held = heldCandidates
-        dropHeld()
-        guard hasMarkedText else { return }
-        if let held = held {
-            CandidateWindowController.shared.showCandidates(view: rescored ?? held.view, caretRect: held.caretRect)
-        } else if let view = rescored, view.show, !view.candidates.isEmpty, let client = lastClient,
-                  let caretRect = queryCaretScreenRect(client: client) {
-            // The deadline passed and the engine's order is on screen: correct it.
-            CandidateWindowController.shared.showCandidates(view: view, caretRect: caretRect)
-        }
+    private func showRescored(_ view: HostView?) {
+        guard hasMarkedText, let view, view.show, !view.candidates.isEmpty, let caretRect = candidateRect,
+              !IsSecureEventInputEnabled() else { return }
+        CandidateWindowController.shared.showCandidates(view: view, caretRect: caretRect)
     }
 
     @discardableResult
     private func apply(_ view: HostView, to client: IMKTextInput, context: EditContext, rawBefore: String) -> Bool {
         let empty = NSRange(location: 0, length: 0)
         var inserted = false
+        var markedReplaceRange = Self.noRange
         if let commit = view.commit {
             var replaceRange = Self.noRange
             if view.deleteBack > 0 {
@@ -342,19 +348,26 @@ public final class VokaInputController: IMKInputController {
                 }
             }
 
-            if !commit.isEmpty || replaceRange.location != NSNotFound {
+            // When reverting committed text directly into marked preedit (e.g. `behavior.` + `c` -> `bhvr.c`),
+            // pass `replaceRange` atomically to `setMarkedText` instead of calling `insertText("")`,
+            // which Chromium/Electron/WebKit clients often ignore for empty strings.
+            if commit.isEmpty && !view.preedit.isEmpty && replaceRange.location != NSNotFound {
+                markedReplaceRange = replaceRange
+            } else if !commit.isEmpty || replaceRange.location != NSNotFound {
                 client.insertText(commit, replacementRange: replaceRange)
                 inserted = true
             }
         }
 
         if !view.preedit.isEmpty {
-            let attr = NSMutableAttributedString(string: view.preedit)
-            attr.addAttributes([
-                .underlineStyle: NSUnderlineStyle.single.rawValue,
-                .markedClauseSegment: 0
-            ], range: NSRange(location: 0, length: attr.length))
-            client.setMarkedText(attr, selectionRange: NSRange(location: attr.length, length: 0), replacementRange: Self.noRange)
+            let attr = NSAttributedString(string: view.preedit, attributes: [
+                .underlineStyle: NSUnderlineStyle.single.rawValue
+            ])
+            client.setMarkedText(
+                attr,
+                selectionRange: NSRange(location: attr.length, length: 0),
+                replacementRange: markedReplaceRange
+            )
             hasMarkedText = true
         } else {
             // insertText replaces the marked text; without an insert it has to be cleared explicitly.
@@ -365,14 +378,10 @@ public final class VokaInputController: IMKInputController {
         }
 
         let caretRect = (view.show || view.correction != nil) ? queryCaretScreenRect(client: client) : nil
-        if !(view.show && !view.candidates.isEmpty) { dropHeld() }
-        if view.show && !view.candidates.isEmpty, let caretRect = caretRect {
-            if session.isScoring {
-                hold(view, caretRect: caretRect)
-            } else {
-                dropHeld()
-                CandidateWindowController.shared.showCandidates(view: view, caretRect: caretRect)
-            }
+        candidateRect = nil
+        if view.show && !view.candidates.isEmpty, let caretRect {
+            candidateRect = caretRect
+            CandidateWindowController.shared.showCandidates(view: view, caretRect: caretRect)
         } else if let correction = view.correction, let caretRect = caretRect {
             let current = readContext(client: client)
             if current.canReplaceBefore && current.before.hasSuffix(correction.replacement) {

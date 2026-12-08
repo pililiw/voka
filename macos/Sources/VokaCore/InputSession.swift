@@ -38,32 +38,33 @@ public final class PassthroughSessionDriver: SessionDriver {
     public func flush() -> HostView { .unhandled }
 }
 
-/// Drives one engine session. Keys never wait for the language model: the typed letter is handled at
-/// once, candidates are scored on a background queue, and the shell shows the candidates when the
-/// scores arrive (`onRescored`). A key that ends the word waits for scores that are still on their
-/// way, but only for `commitWait`.
-/// Use from the main thread.
+/// Keys use the currently presented order. Model results may update that order between key events
+/// on the main thread, where the shell presents the new view in the same callback.
 public final class JSSessionDriver: SessionDriver {
-    /// One scoring request. `scores` is written once by the scoring queue, before `done` is signalled.
     private final class Scoring {
-        let done = DispatchSemaphore(value: 0)
+        let revision: UInt64
         private let lock = NSLock()
-        private var value: [String: Double]?
-        private var dropped = false
+        private var snapshot: (before: String, options: DecisionOptions)?
 
-        var scores: [String: Double]? {
-            get { lock.lock(); defer { lock.unlock() }; return value }
-            set { lock.lock(); value = newValue; lock.unlock() }
+        init(revision: UInt64, before: String, options: DecisionOptions) {
+            self.revision = revision
+            self.snapshot = (before, options)
         }
-        var isCancelled: Bool { lock.lock(); defer { lock.unlock() }; return dropped }
-        func cancel() { lock.lock(); dropped = true; lock.unlock() }
+
+        func takeSnapshot() -> (before: String, options: DecisionOptions)? {
+            lock.lock()
+            defer { snapshot = nil; lock.unlock() }
+            return snapshot
+        }
+
+        func cancel() { _ = takeSnapshot() }
+
     }
 
     private static let scoringQueue = DispatchQueue(label: "sh.pili.voka.scoring", qos: .userInteractive)
 
     private let engine: JSEngine
-    private let scorer: CandidateScorer?
-    private let commitWait: TimeInterval
+    private let model: WordDecisionModel?
     private let sid: Int
     public private(set) var preedit = ""
     public private(set) var failureReason: String?
@@ -72,13 +73,15 @@ public final class JSSessionDriver: SessionDriver {
     private var scoring: Scoring?
     public var isScoring: Bool { scoring != nil }
 
-    /// `commitWait`: how long a key that ends the word waits for scores that are being computed.
-    public init?(engine: JSEngine, scorer: CandidateScorer? = LanguageModel.shared, commitWait: TimeInterval = 0.12) {
+    public convenience init?(engine: JSEngine, scorer: CandidateScorer? = LanguageModel.shared) {
+        self.init(engine: engine, model: scorer)
+    }
+
+    public init?(engine: JSEngine, model: WordDecisionModel?) {
         let sid = engine.newSession()
         guard sid != 0 else { return nil }
         self.engine = engine
-        self.scorer = scorer
-        self.commitWait = commitWait
+        self.model = model
         self.sid = sid
     }
 
@@ -107,46 +110,37 @@ public final class JSSessionDriver: SessionDriver {
         scoring = nil
     }
 
-    /// Hand the scores of `request` to the engine, if they have arrived.
-    private func applyScores(of request: Scoring) -> HostView? {
-        guard !failed, let scores = request.scores,
-              let json = try? JSONSerialization.data(withJSONObject: scores),
-              let view = engine.rescore(sid, scoresJSON: String(decoding: json, as: UTF8.self)) else { return nil }
-        return track(view)
-    }
-
-    private func requestScores(before: String, words: [String]) {
-        guard let scorer = scorer else { return }
-        let request = Scoring()
+    private func requestScores(before: String, options: DecisionOptions) {
+        guard let model, model.isEnabled else { return }
+        let request = Scoring(revision: model.revision, before: before, options: options)
         scoring = request
         Self.scoringQueue.async { [weak self] in
-            // A request that was overtaken by the next key is not worth computing.
-            if !request.isCancelled { request.scores = scorer.scores(before: before, words: words) }
-            request.done.signal()
+            guard let snapshot = request.takeSnapshot() else { return }
+            let answer = model.revision == request.revision
+                ? model.decide(before: snapshot.before, options: snapshot.options) : nil
             DispatchQueue.main.async {
-                guard let self = self, self.scoring === request else { return }
+                guard let self, self.scoring === request else { return }
                 self.scoring = nil
-                // Without scores the callback still fires, so that a view held back for them is shown.
-                self.onRescored?(self.applyScores(of: request))
+                guard !self.failed, model.isEnabled, model.revision == request.revision,
+                      let callback = self.onRescored, let answer,
+                      let view = self.engine.decide(self.sid, answer: answer) else {
+                    self.onRescored?(nil)
+                    return
+                }
+                callback(self.track(view))
             }
         }
     }
 
     public func key(_ input: KeyInput, context: EditContext) -> HostView {
         guard !failed else { return .unhandled }
-        if let request = scoring {
-            // A letter or a deletion changes the word, and with it the candidates that were scored.
-            let editsWord = input.key == "Backspace" || (input.key.count == 1 && input.key.allSatisfy(\.isLetter))
-            if !editsWord {
-                _ = request.done.wait(timeout: .now() + commitWait)
-                _ = applyScores(of: request)
-            }
-            dropScoring()
-        }
+        // An answer waiting for the main queue has not been displayed. Applying it here would
+        // make Space, Tab or a numbered pick commit a word the writer has not seen.
+        dropScoring()
         let view = track(engine.key(sid, key: input.key, shift: input.shift, alt: input.alt,
                                     before: context.before, contextJSON: context.hostJSON()), passCurrentKey: true)
-        if !failed, let words = view.lm, context.canReplaceBefore {
-            requestScores(before: context.before, words: words)
+        if !failed, let options = view.decision, context.canReplaceBefore {
+            requestScores(before: context.before, options: options)
         }
         return view
     }

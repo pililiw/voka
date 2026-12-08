@@ -1,6 +1,6 @@
 {
   "name": "voka-ime",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "description": "Voka: an English input method for non-native speakers (TypeScript engine, macOS InputMethodKit app)",

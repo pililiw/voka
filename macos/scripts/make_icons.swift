@@ -225,21 +225,18 @@ enum Menu {
     static let size = CGSize(width: 22, height: 16)
     static let corner: CGFloat = 3.5
     /// The five bars, on whole points: 2 wide, 1 apart, 5 long, stepping 2 — a 14×9 pt V
-    /// occupying rows 3…12, the same band the system "A" glyph uses.
+    /// occupying rows 4…13. A V carries its weight at the top, so it sits one point below the
+    /// geometric middle; that puts the centre of its area on the badge's centre line.
     static var bars: [CGRect] {
-        (0..<5).map { i in CGRect(x: 4 + CGFloat(i) * 3, y: 3 + CGFloat(2 - abs(i - 2)) * 2, width: 2, height: 5) }
+        (0..<5).map { i in CGRect(x: 4 + CGFloat(i) * 3, y: 4 + CGFloat(2 - abs(i - 2)) * 2, width: 2, height: 5) }
     }
-    /// Width of the outline, in points.
-    static let stroke: CGFloat = 1
-    /// An outlined badge with solid bars, as one even-odd path (works for bitmap and PDF alike): the
-    /// outer and inner rounded rectangles leave a ring, and the bars inside the hole are filled again.
-    /// A solid badge would be the only filled shape in the input source switcher, where the system's
-    /// own sources are bare glyphs.
+    /// A solid badge with knockout bars, as one even-odd path (works for bitmap and PDF alike):
+    /// the outer rounded rectangle is filled and the five bars are cut out, matching the system's
+    /// own filled input-source badges ("A", "拼", "あ") in both Light and Dark Mode.
     static func path(capRadius: CGFloat) -> CGPath {
         let p = CGMutablePath()
         let outer = CGRect(origin: .zero, size: size)
         p.addPath(roundedRect(outer, corner))
-        p.addPath(roundedRect(outer.insetBy(dx: stroke, dy: stroke), corner - stroke))
         for r in bars { p.addPath(roundedRect(r, capRadius)) }
         return p
     }
@@ -383,23 +380,28 @@ let outDir = scriptURL.deletingLastPathComponent().deletingLastPathComponent().a
 let fm = FileManager.default
 try! fm.createDirectory(at: outDir, withIntermediateDirectories: true)
 
+let menuOnly = CommandLine.arguments.contains("--menu-only")
+
 // App icon: every pixel size is rendered natively (not downscaled from the master).
 var icons: [Int: CGImage] = [:]
 for px in [16, 32, 64, 128, 256, 512, 1024] { icons[px] = renderAppIcon(px) }
-writePNG(icons[1024]!, to: outDir.appendingPathComponent("AppIcon-1024.png"))
+if !menuOnly {
+    writePNG(icons[1024]!, to: outDir.appendingPathComponent("AppIcon-1024.png"))
 
-let iconset = fm.temporaryDirectory.appendingPathComponent("voka-\(ProcessInfo.processInfo.processIdentifier)/Voka.iconset")
-try! fm.createDirectory(at: iconset, withIntermediateDirectories: true)
-for pt in [16, 32, 128, 256, 512] {
-    writePNG(icons[pt]!, to: iconset.appendingPathComponent("icon_\(pt)x\(pt).png"))
-    writePNG(icons[pt * 2]!, to: iconset.appendingPathComponent("icon_\(pt)x\(pt)@2x.png"), dpi: 144)
+    let tmpRoot = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0) } ?? fm.temporaryDirectory
+    let iconset = tmpRoot.appendingPathComponent("voka-\(ProcessInfo.processInfo.processIdentifier)/Voka.iconset")
+    try! fm.createDirectory(at: iconset, withIntermediateDirectories: true)
+    for pt in [16, 32, 128, 256, 512] {
+        writePNG(icons[pt]!, to: iconset.appendingPathComponent("icon_\(pt)x\(pt).png"))
+        writePNG(icons[pt * 2]!, to: iconset.appendingPathComponent("icon_\(pt)x\(pt)@2x.png"), dpi: 144)
+    }
+    let iconutil = Process()
+    iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
+    iconutil.arguments = ["-c", "icns", iconset.path, "-o", outDir.appendingPathComponent("Voka.icns").path]
+    try! iconutil.run(); iconutil.waitUntilExit()
+    try? fm.removeItem(at: iconset.deletingLastPathComponent())
+    guard iconutil.terminationStatus == 0 else { fatalError("iconutil failed") }
 }
-let iconutil = Process()
-iconutil.executableURL = URL(fileURLWithPath: "/usr/bin/iconutil")
-iconutil.arguments = ["-c", "icns", iconset.path, "-o", outDir.appendingPathComponent("Voka.icns").path]
-try! iconutil.run(); iconutil.waitUntilExit()
-try? fm.removeItem(at: iconset.deletingLastPathComponent())
-guard iconutil.terminationStatus == 0 else { fatalError("iconutil failed") }
 
 // Menu glyph.
 let menu = [1: Menu.render(scale: 1), 2: Menu.render(scale: 2)]

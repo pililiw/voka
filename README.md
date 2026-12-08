@@ -25,7 +25,7 @@ Spell a word roughly, stop halfway, or get it slightly wrong — Voka finds the 
 
 ## What it does
 
-Candidates appear while you type, each with a short meaning, and Space commits the first one.
+Candidates appear while you type, each with a short meaning, and Space commits the highlighted word.
 
 <table>
 <tr>
@@ -60,10 +60,10 @@ Type the first few letters and take the suggestion.
 </td>
 <td valign="top">
 
-**Small grammar slips**<br>
-Only when the sentence leaves no doubt.
+**Choose a word form**<br>
+Tense and number are suggestions. Article changes are marked in advance.
 
-`Yesterday he go` → **went**<br>
+`Yesterday I go` → Space keeps **go**, with **went** offered<br>
 `a interview` → **an interview**
 
 </td>
@@ -131,10 +131,10 @@ from the repository or downloaded on its own. It stops if Voka is still in the l
 |---|---|
 | Letters | Start a word. The highlighted candidate is what Space will commit. |
 | <kbd>Space</kbd>, punctuation | Commit the highlighted candidate: a correction when Voka is certain, otherwise exactly what you typed. |
-| <kbd>Tab</kbd> | Take the suggestion — the first candidate that differs from what you typed — and add a space. |
-| <kbd>1</kbd>–<kbd>5</kbd> | Pick the candidate with that number. A digit that belongs to what you are typing stays text: `gpt4`, `ipv6`, `mp3`. |
-| <kbd>←</kbd> <kbd>→</kbd> <kbd>↑</kbd> <kbd>↓</kbd> | Move the highlight. A click or <kbd>⌥</kbd> <kbd>1</kbd>–<kbd>5</kbd> picks a candidate directly. |
-| <kbd>Enter</kbd> | Keep the letters as typed, without sending the message or breaking the line. After you moved the highlight, Enter commits the highlighted candidate instead. <kbd>Shift</kbd> <kbd>Enter</kbd> keeps the letters and passes the key on. |
+| <kbd>Tab</kbd> | Take the candidate marked Tab and add a space. |
+| <kbd>1</kbd>–<kbd>5</kbd> | By default, bare digits always stay text while typing; press <kbd>↓</kbd> to enter browsing mode and pick with <kbd>1</kbd>–<kbd>5</kbd>. Enable "Number keys pick while typing" in Settings to pick directly while typing (tokens like `ec2`, `gpt4`, `ipv6` stay text). |
+| <kbd>↓</kbd> <kbd>↑</kbd> <kbd>←</kbd> <kbd>→</kbd> | <kbd>↓</kbd>/<kbd>↑</kbd> enter candidate browsing; <kbd>←</kbd>/<kbd>→</kbd> move the cursor normally until browsing starts, then step through candidates. Click any candidate directly. |
+| <kbd>Enter</kbd> | Keep the letters as typed and pass Enter to the app, so a message sends in one press. After moving the highlight with the arrow keys, Enter commits the highlighted candidate without sending. |
 | <kbd>Esc</kbd> | Keep the letters as typed and close the candidates. |
 | <kbd>⌫</kbd> | Delete a letter. <kbd>⌥</kbd> <kbd>⌫</kbd> discards the word being typed. |
 
@@ -155,24 +155,18 @@ Core ML. It scores the candidates against the sentence so far, in the background
 
 ## Settings
 
-Open **Voka** from Applications or Spotlight, or choose **Voka Settings…** in the input menu. There
-are three settings, and they apply at once:
+Open **Voka** from Applications or Spotlight, or choose **Voka Settings…** in the input menu. Changes apply immediately.
 
 - **Meanings** — the language of the short meaning next to each candidate. Simplified Chinese is
   available today; it is on by default when Chinese is one of your system languages.
 - **Local AI** — on by default; turning it off unloads the model.
-- **Number keys pick candidates** — on by default.
+- **Number keys pick while typing** — off by default (bare digits stay literal while typing; press ↓ to browse with 1–5).
 
 ## How it decides
 
-- **A correct word is never replaced by another word.** Dictionary words, names, abbreviations, and
-  anything with digits, symbols, capitals inside or hyphens are kept. What may change is the form of
-  a word, as described below, and its capitals: the first word of a sentence, `i` → `I`, and product
-  names such as `github` → `GitHub`.
-- **Space replaces only when the correction is certain.** Otherwise your letters stay and the
-  suggestion waits behind Tab.
-- **Word forms are corrected only when the sentence leaves no doubt**: `a`/`an`, third person
-  singular, past tense with a time expression, irregular plurals after a quantifier.
+- **Keep a correctly spelled word.** Voka offers tense and number as suggestions. Sentence capitalization, `i` → `I`, and brand capitalization still apply.
+- **Spelling and completion.** A confident correction or completion can become the highlight. The original input remains available.
+- **Articles.** If choosing a candidate will change an earlier `a` to `an`, the menu shows that edit in advance.
 
 Terminal applications and password fields are passed through untouched.
 

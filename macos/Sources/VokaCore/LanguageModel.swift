@@ -2,9 +2,16 @@ import CoreML
 import Foundation
 
 /// Scores candidate words in context. A nil result means "no opinion": the engine's own decision stands.
-public protocol CandidateScorer: AnyObject {
+public protocol CandidateScorer: WordDecisionModel {
     /// log P(word | text before the caret) for each word.
     func scores(before: String, words: [String]) -> [String: Double]?
+}
+
+public extension CandidateScorer {
+    func decide(before: String, options: DecisionOptions) -> WordDecision? {
+        guard let words = options.scoreWords, let scores = scores(before: before, words: words) else { return nil }
+        return WordDecision(typed: options.typed, tabChoice: nil, wordLogProbs: scores)
+    }
 }
 
 // MARK: - Tokenizer
